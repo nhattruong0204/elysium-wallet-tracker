@@ -812,6 +812,14 @@ class Store:
                 new.append((name, toks[:5]))
         return new
 
+    def token_launchpad(self, token: str) -> str | None:
+        """Agora's launchpad name for `token` as last collected (lower case), else None."""
+        p = t.token_profiles
+        with self.engine.connect() as c:
+            pad = c.execute(sa.select(p.c.launchpad).where(
+                p.c.chain_id == self.chain_id, p.c.address == token.lower())).scalar()
+        return pad.strip().lower() if pad else None
+
     def token_profile_age_s(self, token: str) -> float | None:
         p = t.token_profiles
         with self.engine.connect() as c:

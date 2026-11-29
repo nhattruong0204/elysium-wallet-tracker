@@ -698,15 +698,6 @@ PY
     consensus_state
     tracker_alive
     ;;
-  wallet-probe)
-    # Read-only: trade alerts actually SENT to Telegram by launchpad and by wallet, 24 h and 72 h.
-    need_docker
-    for h in 24 72; do
-      psql_admin -At -F'|' -c "SELECT '${h}H', coalesce(p.launchpad, '(unknown)'), count(*), count(DISTINCT lower(o.payload->>'wallet')) FROM notification_outbox o LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = lower(o.payload->>'token') WHERE o.payload->>'type' = 'trade' AND o.status = 'sent' AND o.sent_at > now() - interval '$h hours' GROUP BY 2 ORDER BY 3 DESC LIMIT 8" || true
-    done
-    psql_admin -At -F'|' -c "SELECT 'W24', lower(o.payload->>'wallet'), count(*), count(*) FILTER (WHERE p.launchpad = 'eleos'), count(DISTINCT o.payload->>'token') FILTER (WHERE p.launchpad = 'eleos') FROM notification_outbox o LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = lower(o.payload->>'token') WHERE o.payload->>'type' = 'trade' AND o.status = 'sent' AND o.sent_at > now() - interval '72 hours' GROUP BY 2 HAVING count(*) FILTER (WHERE p.launchpad = 'eleos') > 0 ORDER BY 4 DESC LIMIT 40" || true
-    psql_admin -At -F'|' -c "SELECT 'OTHER', o.payload->>'type', count(*), count(*) FILTER (WHERE p.launchpad = 'eleos') FROM notification_outbox o LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = lower(o.payload->>'token') WHERE o.status = 'sent' AND o.sent_at > now() - interval '72 hours' GROUP BY 2 ORDER BY 3 DESC" || true
-    ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
     ;;

@@ -113,6 +113,13 @@ class AlertConfig:
     # queued for it are closed as 'dead' with last_error "suppressed: ..." (never marked sent).
     # A trade of another token that merely used one of these as the quote asset still alerts.
     telegram_mute_tokens: list[str] = field(default_factory=list)
+    # Telegram-only mute by launchpad (Agora's lower-case launchpad name, e.g. "eleos"): same
+    # effect as telegram_mute_tokens for every token of that launchpad (indexing, positions,
+    # signals and the website unchanged; queued alerts closed as 'dead' with "suppressed: ...").
+    # The launchpad comes from Agora at send time, else token_profiles; unknown means sent.
+    # Also read from ALERTS_TELEGRAM_MUTE_LAUNCHPADS. Eleos since 2026-11-29: its launches are a
+    # snipe-and-dump farm (docs/wiki/Eleos-launch-farm-2026-11-29.md).
+    telegram_mute_launchpads: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -522,6 +529,10 @@ def load_config(path: str | Path) -> Config:
     env_mute = [x for x in os.environ.get("ALERTS_TELEGRAM_MUTE_TOKENS", "").replace(",", " ").split()]
     alerts.telegram_mute_tokens = sorted({_norm_addr(t) for t in [*alerts.telegram_mute_tokens,
                                                                    *env_mute]})
+    env_pads = os.environ.get("ALERTS_TELEGRAM_MUTE_LAUNCHPADS", "").replace(",", " ").split()
+    alerts.telegram_mute_launchpads = sorted({str(x).strip().lower() for x in
+                                              [*alerts.telegram_mute_launchpads, *env_pads]
+                                              if str(x).strip()})
 
     tg_raw = raw.get("telegram") or {}
     tg = TelegramConfig(
