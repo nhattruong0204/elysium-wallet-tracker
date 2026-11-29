@@ -1,12 +1,11 @@
 # Activity links and notifications
 
 The Activity launchpad column uses the existing card token routes for chain 99901:
-Kleos `https://www.thekleos.pro/token/<address>`, BOXA
-`https://boxa.club/token?address=<address>`, and ElysPump
+BOXA `https://boxa.club/token?address=<address>` and ElysPump
 `https://elysp.com/#/token/<address>`. These routes are defined by the existing Links
 helpers and centrally allowlisted by `launchpad_token_url` in cards.py. Attribution
 comes from the stored token launchpad, not a transaction router. Montra `/token/<address>` and Obol `/coin/<address>` use owner-verified token routes.
-For Ascend, Volta, Eleos and Elyxa, the owner-supplied platform
+For Ascend, Volta and Elyxa, the owner-supplied platform
 homepages are available as shortcuts. Their tooltip explicitly says platform (homepage),
 and the API marks them with `launchpad_url_kind: platform`; verified token routes use
 `token`. No token path is guessed. Other unregistered venues remain plain labels. No third-party validation requests are made.
@@ -36,8 +35,11 @@ Platform shortcut registry (`LAUNCHPAD_PLATFORMS` in cards.py):
 | --- | --- |
 | Ascend | https://app.ascendlaunch.xyz/ |
 | Volta | https://www.volta.family/ |
-| Eleos | https://eleos.fun/ |
 | Elyxa | https://elyxa.trade/ |
+
+Closed platforms get a plain label and no link: Kleos (shut down 2026-11-28) and Eleos
+(eleos.fun, shut down 2026-11-29). Their tokens keep their launchpad name and still trade
+through the pool and aggregators.
 
 The stored launchpad attribution selects the shortcut; "other venue" is not inferred
 from a token name or execution router. A platform shortcut opens the homepage, not a

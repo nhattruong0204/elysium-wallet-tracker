@@ -28,7 +28,6 @@ def test_launchpad_resolver_rejects_wrong_chain_address_and_host():
 @pytest.mark.parametrize(('pad', 'url'), [
     ('ascend', 'https://app.ascendlaunch.xyz/'),
     ('volta', 'https://www.volta.family/'),
-    ('eleos', 'https://eleos.fun/'),
     ('elyxa', 'https://elyxa.trade/'),
 ])
 def test_registered_platform_shortcuts(pad, url):
@@ -37,6 +36,14 @@ def test_registered_platform_shortcuts(pad, url):
     assert launchpad_token_url(99901, pad, TOKEN) is None
     assert activity_launchpad_link(1, pad, TOKEN) == (None, None)
     assert activity_launchpad_link(99901, pad, 'invalid') == (None, None)
+
+
+def test_closed_platforms_get_no_link():
+    """Kleos (2026-11-28) and Eleos (2026-11-29) shut down: a plain label, no link."""
+    from agora_tracker.cards import LAUNCHPAD_PLATFORMS, activity_launchpad_link
+    for pad in ("eleos", "Eleos", "kleos"):
+        assert activity_launchpad_link(99901, pad, TOKEN) == (None, None)
+    assert not any("eleos.fun" in u or "thekleos" in u for u in LAUNCHPAD_PLATFORMS.values())
 
 
 def test_unknown_venue_has_no_invented_platform():
