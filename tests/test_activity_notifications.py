@@ -8,7 +8,7 @@ TOKEN = '0x' + 'ab' * 20
 
 
 @pytest.mark.parametrize(('pad', 'expected'), [
-    ('kleos', f'https://www.thekleos.pro/token/{TOKEN}'),
+    ('kleos', None),                     # Kleos's site closed 2026-11-28: no token route
     ('boxa', f'https://boxa.club/token?address={TOKEN}'),
     ('elyspump', f'https://elysp.com/#/token/{TOKEN}'),
     ('montra', f'https://montramarkets.xyz/token/{TOKEN}'),

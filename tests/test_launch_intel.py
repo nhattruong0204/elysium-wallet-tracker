@@ -207,7 +207,8 @@ def test_known_launchpads_keep_the_existing_buttons():
          "buyers": buyers(3)}
     _, kb = cards.render(p, L, info, 40.0)
     urls = [b["url"] for row in kb["inline_keyboard"] for b in row]
-    assert any("rabby" in u for u in urls) and any("kleos" in u for u in urls)
+    assert any("rabby" in u for u in urls) and any("boxa" in u for u in urls)
+    assert not any("thekleos" in u for u in urls)           # Kleos's site closed 2026-11-28
     text, _ = cards.render(p, L, None, None)           # no market info at all: still renders
     assert "CLUSTER BUY" in text
 

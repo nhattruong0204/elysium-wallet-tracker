@@ -7,12 +7,12 @@
     ✊ Holds: 23.29M (2.33%)
 
     📊 24h +138% · 1h 0% · Vol $21.2K · 👥 18 · 🛒 84/143 buys
-    🔗 #BOZO (𝕏) | MC: $6.96K | Seen: 3d: Agora | Kleos | BOXA | ElysPump | 🔎𝕏
+    🔗 #BOZO (𝕏) | MC: $6.96K | Seen: 3d: Agora | BOXA | ElysPump | 🔎𝕏
     0xef052b8ebfcf6cd8c4f5ca499cccb9388b6b1421   (tap to copy)
     🧾 Tx · 7s ago
 
     [🛒 Agora: BOZO] [BOXA: BOZO]
-    [Kleos: BOZO]    [🧾 Tx]
+    [🧾 Tx]
 
 Money is shown in USD (Agora's HYPE/USD rate at send time) next to the HYPE amount that
 was measured on-chain; estimated amounts carry "≈". The token's picture is shown above
@@ -42,8 +42,10 @@ ICON = {"BUY": "🟢", "SELL": "🔴", "SWAP": "🔁", "TRANSFER_IN": "📥", "T
 LAUNCHPAD_NAMES = {"kleos": "Kleos", "boxa": "BOXA", "elyspump": "ElysPump", "elyxa": "Elyxa",
                    "obol": "Obol", "petals": "Petals", "stockium": "Stockium", "eleos": "Eleos",
                    "volta": "Volta", "rons": "RONS", "ascend": "Ascend", "other": "other venue"}
-# Launchpads whose token page (Kleos / BOXA / ElysPump) can really trade the token. For any
-# other venue those pages are a dead end, so alerts point at the pool/router instead.
+# Launchpads whose tokens the general trade pages (Agora, BOXA) and wallet buttons can trade.
+# For any other venue those pages are a dead end, so alerts point at the pool/router instead.
+# Kleos closed on 2026-11-28; its tokens still trade through aggregators and Uniswap, so they
+# keep this treatment, but no card links Kleos's own site any more.
 TRADE_PAGES = {"kleos", "boxa", "elyspump"}
 ASCEND_APP = "https://app.ascendlaunch.xyz/"
 SHARED = {"0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"}   # Uniswap v4 PoolManager (all pools)
@@ -175,8 +177,8 @@ class Links:
         return f"{self.c.boxa}/token?address={t}"
 
     def trade_page(self, t: str) -> str:
-        return {"boxa": self.boxa_token, "kleos": self.kleos_token}.get(
-            self.c.trade_site, self.agora_token)(t)
+        # trade_site "kleos" (site closed 2026-11-28) falls back to Agora
+        return {"boxa": self.boxa_token}.get(self.c.trade_site, self.agora_token)(t)
 
     def wallet_buttons(self, t: str, symbol: str) -> list[dict]:
         """Buttons that open the token's trade page inside a wallet app (mobile).
@@ -198,7 +200,7 @@ class Links:
         return out
 
     def native(self, launchpad: str | None, t: str) -> tuple[str, str] | None:
-        """The token's own launchpad page, when it isn't already Kleos or BOXA."""
+        """The token's own launchpad page, when it isn't already BOXA (or a closed site)."""
         if launchpad == "elyspump":
             return "ElysPump", f"{self.c.elyspump}/#/token/{t}"
         return None
@@ -216,7 +218,6 @@ def launchpad_token_url(chain_id: int, launchpad: str | None, token: str,
     pad = (launchpad or "").lower()
     registry = {"montra": ("montramarkets.xyz", lambda t: f"https://montramarkets.xyz/token/{t}"),
                 "obol": ("tryobol.world", lambda t: f"https://tryobol.world/coin/{t}"),
-                "kleos": ("www.thekleos.pro", links.kleos_token),
                 "boxa": ("boxa.club", links.boxa_token),
                 "elyspump": ("elysp.com", lambda t: (links.native("elyspump", t) or ("", ""))[1])}
     if pad not in registry:
@@ -347,7 +348,7 @@ def market_cap_label(info: TokenInfo | None, hype_usd: float | None) -> str | No
 def link_bar(L: Links, token: str, symbol: str, info: TokenInfo | None,
              hype_usd: float | None, now: float | None = None, venue_pages: bool = True,
              show_market_cap: bool = True) -> str:
-    """🔗 #BOZO (𝕏) | MC: $6.96K | Seen: 3d: Agora | Kleos | BOXA | ElysPump | 🔎𝕏"""
+    """🔗 #BOZO (𝕏) | MC: $6.96K | Seen: 3d: Agora | BOXA | ElysPump | 🔎𝕏"""
     tag = hashtag((info.symbol if info and info.symbol else None) or symbol)
     head = tag or esc(symbol)
     socials = []
@@ -364,7 +365,7 @@ def link_bar(L: Links, token: str, symbol: str, info: TokenInfo | None,
         segs.append(mc)
     venues = [a(L.agora_token(token), "Agora")]
     if venue_pages:
-        venues += [a(L.kleos_token(token), "Kleos"), a(L.boxa_token(token), "BOXA")]
+        venues.append(a(L.boxa_token(token), "BOXA"))
     else:
         venues.append(a(L.explorer_token(token), "Elyscan"))
     nat = L.native(info.launchpad if info else None, token)
@@ -387,18 +388,19 @@ def keyboard(L: Links, token: str, symbol: str, info: TokenInfo | None,
     rows = quick + [r for r in (L.wallet_buttons(token, s),) if r]
     rows += [[{"text": f"🛒 Agora: {s}", "url": L.agora_token(token)},
              {"text": f"BOXA: {s}", "url": L.boxa_token(token)}]]
-    row2 = [{"text": f"Kleos: {s}", "url": L.kleos_token(token)}]
+    row2 = []
     nat = L.native(info.launchpad if info else None, token)
     if nat:
         row2.append({"text": f"{nat[0]}: {s}", "url": nat[1]})
-    elif tx:
+    if tx:
         row2.append({"text": "🧾 Tx", "url": L.tx(tx)})
-    rows.append(row2)
+    if row2:
+        rows.append(row2)
     return {"inline_keyboard": rows}
 
 
 def _venue_rows(L: Links, token: str, s: str, tx: str | None, dd: Any) -> list[list[dict]]:
-    """Buttons for a token that trades somewhere Kleos/BOXA/Rabby links cannot reach: the
+    """Buttons for a token that trades somewhere BOXA/Rabby links cannot reach: the
     pool or curve and the router the buyers actually used, on the explorer."""
     rows = [[{"text": f"📊 Agora: {s}", "url": L.agora_token(token)},
              {"text": "🔍 Token", "url": L.explorer_token(token)}]]

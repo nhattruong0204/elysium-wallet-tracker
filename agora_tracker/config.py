@@ -129,14 +129,14 @@ class LinksConfig:
     """Base URLs used to make every alert detail clickable (formats verified 2026-11-02)."""
     explorer: str = "https://elyscan.live"          # /tx/<hash>, /address/<a>, /token/<a>
     agora: str = "https://www.agoradex.app"         # /token/<a>, /trader/<a>
-    kleos: str = "https://www.thekleos.pro"         # /token/<a>
+    kleos: str = "https://www.thekleos.pro"         # unused: Kleos closed 2026-11-28
     boxa: str = "https://boxa.club"                 # /token?address=<a> (any Elysium token)
     elyspump: str = "https://elysp.com"             # /#/token/<a>
     # "Trade in wallet" buttons: open the trade page inside the wallet app's browser.
     # rabby: https://go.rabby.io/mobile/?_cmd=open-dapp&dapp=<url> (Rabby Mobile universal link)
     # okx:   https://web3.okx.com/download?deeplink=okx://wallet/dapp/url?dappUrl=<url>
     wallet_buttons: list[str] = field(default_factory=lambda: ["rabby", "okx"])
-    trade_site: str = "agora"                       # page opened: agora | boxa | kleos
+    trade_site: str = "agora"                       # page opened: agora | boxa (kleos -> agora)
 
 
 @dataclass

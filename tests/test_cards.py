@@ -67,7 +67,8 @@ def test_buy_card_layout_links_and_buttons():
                 pos_basis="known", notes=[])
     text, kb = cards.render_trade(p, L, info, hype_usd=85.9, now=NOW)
     hrefs = parse(text).hrefs
-    for url in (f"https://www.agoradex.app/token/{TOKEN}", f"https://www.thekleos.pro/token/{TOKEN}",
+    assert "thekleos" not in text                                  # Kleos closed 2026-11-28
+    for url in (f"https://www.agoradex.app/token/{TOKEN}",
                 f"https://boxa.club/token?address={TOKEN}", f"https://elysp.com/#/token/{TOKEN}",
                 f"https://elyscan.live/tx/{TX}", f"https://elyscan.live/address/{WALLET}",
                 f"https://www.agoradex.app/trader/{WALLET}", FIX["links"]["x"],
@@ -89,7 +90,7 @@ def test_buy_card_layout_links_and_buttons():
     assert [[b["text"] for b in r] for r in kb["inline_keyboard"]] == [
         ["⚡ Quick Buy / Sell · Maestro"], ["📱 Open in Fomo"],
         ["⚡ Rabby: BLOB", "⚡ OKX: BLOB"],
-        ["🛒 Agora: BLOB", "BOXA: BLOB"], ["Kleos: BLOB", "ElysPump: BLOB"]]
+        ["🛒 Agora: BLOB", "BOXA: BLOB"], ["ElysPump: BLOB", "🧾 Tx"]]
     assert all(b["url"].startswith("https://") for r in kb["inline_keyboard"] for b in r)
     assert cards.preview_url(L, info) == "https://www.agoradex.app/api/img?src=x"
 
@@ -128,7 +129,7 @@ def test_card_without_market_data_still_has_all_links():
     assert f"https://elyscan.live/tx/{TX}" in hrefs
     assert "📊" not in text and "💰 <b>MC</b>: unavailable" in text and "@$" not in text
     assert [b["text"] for b in kb["inline_keyboard"][3]] == ["🛒 Agora: BLOB", "BOXA: BLOB"]
-    assert kb["inline_keyboard"][4][1]["text"] == "🧾 Tx"
+    assert [b["text"] for b in kb["inline_keyboard"][4]] == ["🧾 Tx"]     # no Kleos button
     assert cards.preview_url(L, None) is None
 
 
