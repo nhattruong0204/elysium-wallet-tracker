@@ -703,202 +703,68 @@ PY
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-"""Read-only probe: data for Fomo theses on 9 Elysium tokens (DB in read-only transactions,
-Montra/Agora public APIs, chain RPC, project websites). No keys, no signing, no writes."""
+"""Read-only: Troy HermesHook Captured events since deployment (proof of the arb-capture claim).
+No keys, no signing, no writes."""
 import collections
-import json
-import os
-import re
 import time
 from datetime import datetime, timezone
 
-import requests
-import sqlalchemy as sa
-
 from agora_tracker.config import load_config
-from agora_tracker.dburl import resolve_database_url
+from agora_tracker.launchintel import keccak256
 from agora_tracker.rpc import RpcClient
 
-CHAIN = 99901
-PM = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"
-TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-WANT = [("troy", "troy protocol"), ("m10", "montra index"), ("klash", "klash"), ("pantheon", "pantheon"),
-        ("oculyx", "oculyx"), ("bythos", "bythos fi"), ("nana", "nanabyte"), ("isle", "isle"),
-        ("butterfly", "butterfly")]
-T0 = time.time()
+HOOK = "0x36c08b0dfc91ce8a0d47957bc428981f9939a0c0"
+TOPIC = "0x" + keccak256(b"Captured(bytes32,address,uint256,uint256,uint256,uint256,address)").hex()
 cfg = load_config("/config/config.yaml")
-eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
 rpc = RpcClient(cfg.chain.rpc_urls, timeout=20, max_retries=3)
-http = requests.Session()
-http.headers.update({"user-agent": "Mozilla/5.0 (research probe)", "accept": "*/*"})
-MUTED = set(os.environ.get("TRACKING_MUTED_WALLETS", "").split())
-BLOCKED = set(os.environ.get("TRACKING_BLOCKED_WALLETS", "").split())
+T0 = time.time()
 
 
 def out(tag, *a):
     print(f"{tag}|" + " ".join(str(x) for x in a), flush=True)
 
 
-def q(sql, **p):
-    with eng.connect() as c:
-        return [dict(r) for r in c.execute(sa.text(sql), p).mappings()]
-
-
-def ts(x):
-    return datetime.fromtimestamp(x, timezone.utc).strftime("%m-%d %H:%M") if x else "-"
-
-
-def getj(url):
+head = int(rpc.call("eth_blockNumber", []), 16)
+start = 11_400_000
+logs, b, span = [], start, 10000
+while b <= head:
+    e = min(head, b + span - 1)
     try:
-        r = http.get(url, timeout=15)
-        return r.status_code, r.json()
-    except Exception as e:  # noqa: BLE001
-        return None, {"error": str(e)[:120]}
-
-
-def bal(token, holder):
-    try:
-        h = rpc.call("eth_call", [{"to": token, "data": "0x70a08231" + holder[2:].rjust(64, "0")}, "latest"])
-        return int(h, 16)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-KEYS = re.compile(r"fee|creator|recipient|burn|holder|volume|market|liquid|launch|grad|description|twitter|website|"
-                  r"telegram|discord|quote\.symbol|supply|swap|buys|sells|ath|price|change|verified|imitat|created", re.I)
-
-
-def flat(j, prefix="", acc=None, depth=0):
-    acc = [] if acc is None else acc
-    if isinstance(j, dict):
-        for k, v in j.items():
-            flat(v, f"{prefix}{k}.", acc, depth + 1)
-    elif isinstance(j, list):
-        if depth < 2 and j and isinstance(j[0], (str, int, float)):
-            acc.append((prefix[:-1], j[:5]))
-    else:
-        acc.append((prefix[:-1], j))
-    return acc
-
-
-HUSD = q("SELECT hype_usd::float AS u FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1")[0]["u"]
-out("HYPEUSD", HUSD)
-rank = {r["address"]: r["rank"] for r in q(
-    "SELECT e.address, e.rank FROM leaderboard_snapshot_entries e WHERE e.snapshot_id = "
-    "(SELECT max(id) FROM leaderboard_snapshots WHERE chain_id = :c AND complete AND row_count > 50)", c=CHAIN)}
-cands = q("SELECT address, symbol, name, launchpad, extract(epoch FROM launched_at)::bigint AS l FROM token_profiles "
-          "WHERE chain_id = :c AND (lower(symbol) = ANY(:s) OR lower(name) = ANY(:n))", c=CHAIN,
-          s=[w[0] for w in WANT], n=[w[1] for w in WANT])
-paper = q("SELECT value->>'v' AS v FROM service_state WHERE key = 'paper:life-1'")
-book = json.loads(paper[0]["v"]) if paper and paper[0]["v"] else {}
-for sym, name in WANT:
-    cs = [c for c in cands if (c["symbol"] or "").lower() == sym or (c["name"] or "").lower() == name]
-    out("CANDS", sym, [(c["address"][:12], c["symbol"], c["name"], c["launchpad"], ts(c["l"])) for c in cs][:6])
-    pick, best = None, -1
-    for c in cs:
-        code, mc = getj(f"https://api.montramarkets.xyz/api/tokens/{c['address']}")
-        h = (mc or {}).get("holders") or 0 if code == 200 else -1
-        if (c["name"] or "").lower() == name and h > best:
-            pick, best, card = c, h, mc
-    if not pick and cs:
-        pick = cs[0]
-        _, card = getj(f"https://api.montramarkets.xyz/api/tokens/{pick['address']}")
-    if not pick:
-        out("TOKEN", sym, "NOT FOUND")
-        continue
-    T = pick["address"]
-    out("TOKEN", sym, T, pick["symbol"], pick["name"], pick["launchpad"], "launched", ts(pick["l"]),
-        f"age={(time.time() - pick['l']) / 86400:.1f}d" if pick["l"] else "")
-    card = card if isinstance(card, dict) else {}
-    for k, v in flat(card):
-        if KEYS.search(k) and v not in (None, "", [], 0, "0"):
-            out("MC", sym, k, str(v)[:300])
-    code, ag = getj(f"https://api.agoradex.app/api/tokens/{T}")
-    if isinstance(ag, dict):
-        st = ag.get("stats") or {}
-        out("AG", sym, f"verified={ag.get('verified')}", f"imitates={ag.get('imitates')}", f"holders={ag.get('holders')}",
-            f"trades24h={st.get('trades24h')}", f"buys24h={st.get('buys24h')}", f"sells24h={st.get('sells24h')}",
-            f"vol24h={st.get('volume24h')}", f"change24h={st.get('change24h')}", f"links={ag.get('links')}",
-            f"devTrades={len(ag.get('devTrades') or [])}")
-    # launch bundle and who still holds it
-    lb, ltx = card.get("launchBlock"), card.get("launchTx")
-    sup = int(card.get("supply") or 10 ** 27)
-    creator = (card.get("creator") or "").lower()
-    rcpt = collections.defaultdict(int)
-    if lb and ltx:
-        try:
-            for x in rpc.call("eth_getLogs", [{"address": T, "topics": [TRANSFER], "fromBlock": hex(int(lb)), "toBlock": hex(int(lb))}]):
-                if x["transactionHash"] == ltx and "0x" + x["topics"][1][-40:] == PM:
-                    rcpt["0x" + x["topics"][2][-40:]] += int(x["data"], 16)
-        except Exception as ex:  # noqa: BLE001
-            out("LOGERR", sym, str(ex)[:80])
-    held = {a: bal(T, a) for a in rcpt}
-    out("BUNDLE", sym, f"launch tx bought {100 * sum(rcpt.values()) / sup:.1f}% into {len(rcpt)} wallets;",
-        f"those wallets hold {100 * sum(v or 0 for v in held.values()) / sup:.2f}% now")
-    for a, v in sorted(rcpt.items(), key=lambda kv: -kv[1])[:6]:
-        out("BW", sym, a, f"bought={100 * v / sup:.2f}%", f"now={100 * (held[a] or 0) / sup:.2f}%", "creator" if a == creator else "")
-    if creator:
-        out("CREATOR", sym, creator, f"holds={100 * (bal(T, creator) or 0) / sup:.2f}%",
-            f"nonce={int(rpc.call('eth_getTransactionCount', [creator, 'latest']), 16)}")
-    out("POOL", sym, f"PoolManager holds {100 * (bal(T, PM) or 0) / sup:.2f}% of supply")
-    # price path from our snapshots
-    sn = q("""WITH r AS (SELECT date_trunc('hour', observed_at) AS h, avg(hype_usd)::float AS u FROM hype_usd_rates GROUP BY 1)
-              SELECT extract(epoch FROM s.captured_at)::bigint AS t, s.mcap_hype::float * coalesce(r.u, :hu) AS usd
-              FROM token_market_snapshots s LEFT JOIN r ON r.h = date_trunc('hour', s.captured_at)
-              WHERE s.chain_id = :c AND s.token = :t AND s.mcap_hype > 0 ORDER BY s.captured_at""", c=CHAIN, t=T, hu=HUSD)
-    if sn:
-        srt = sorted(sn, key=lambda r: -r["usd"])
-        pk = srt[min(2, len(srt) - 1)]
-        out("PATH", sym, f"snapshots={len(sn)}", f"first={ts(sn[0]['t'])} ${sn[0]['usd']:,.0f}",
-            f"peak3=${pk['usd']:,.0f} at {ts(pk['t'])}", f"last={ts(sn[-1]['t'])} ${sn[-1]['usd']:,.0f}",
-            f"low_after_peak=${min(r['usd'] for r in sn if r['t'] >= pk['t']):,.0f}")
-        day = [r for r in sn if r["t"] >= sn[-1]["t"] - 86400]
-        out("PATH24", sym, f"24h range ${min(r['usd'] for r in day):,.0f}-${max(r['usd'] for r in day):,.0f}")
-    # tracked wallets
-    tw = q("""SELECT t.wallet, count(*) AS n,
-                     sum(CASE WHEN t.kind = 'BUY' THEN coalesce(t.hype_wei, 0) ELSE 0 END)::float / 1e18 AS hin,
-                     sum(CASE WHEN t.kind = 'SELL' THEN coalesce(t.hype_wei, 0) ELSE 0 END)::float / 1e18 AS hout,
-                     extract(epoch FROM min(t.block_time) FILTER (WHERE t.kind = 'BUY'))::bigint AS fb,
-                     max(p.qty)::float AS qty
-              FROM trades t LEFT JOIN wallet_positions p ON p.chain_id = t.chain_id AND p.wallet = t.wallet AND p.token = t.token
-              WHERE t.chain_id = :c AND t.token = :t GROUP BY t.wallet ORDER BY hin DESC""", c=CHAIN, t=T)
-    holding = [w for w in tw if (w["qty"] or 0) > 0]
-    ranked_hold = [w for w in holding if rank.get(w["wallet"]) and rank[w["wallet"]] <= 50 and w["wallet"] not in MUTED]
-    out("TRACKED", sym, f"wallets={len(tw)}", f"holding={len(holding)}", f"top50_holding={len(ranked_hold)}",
-        f"bought={sum(w['hin'] for w in tw):.1f}H sold={sum(w['hout'] for w in tw):.1f}H")
-    for w in tw[:8]:
-        out("TW", sym, w["wallet"], f"rank={rank.get(w['wallet'])}", "muted" if w["wallet"] in MUTED else "",
-            f"in={w['hin']:.1f}H out={w['hout']:.1f}H", f"first_buy={ts(w['fb'])}",
-            f"holds={100 * (w['qty'] or 0) / sup:.2f}%")
-    al = q("""SELECT count(*) AS n, extract(epoch FROM min(created_at))::bigint AS f, count(DISTINCT lower(payload->>'wallet')) AS w
-              FROM notification_outbox WHERE lower(payload->>'token') = :t AND payload->>'type' = 'trade' AND status = 'sent'""", t=T)
-    out("ALERTS", sym, f"sent={al[0]['n']}", f"first={ts(al[0]['f'])}", f"wallets={al[0]['w']}")
-    for p in list((book.get("open") or {}).values()) + list(book.get("closed") or []):
-        if p.get("token") == T:
-            out("PAPER", sym, json.dumps({k: p.get(k) for k in ("id", "leader", "opened_at", "closed_at", "reason", "ret", "pnl", "entry_px", "last_px")}, default=str)[:300])
-    # website and docs
-    md = card.get("metadata") or {}
-    site = md.get("website") or ((ag or {}).get("links") or {}).get("website")
-    if site:
-        try:
-            r = http.get(site, timeout=15, allow_redirects=True)
-            html = r.text
-            title = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
-            desc = re.search(r'<meta[^>]+(?:name|property)="(?:og:)?description"[^>]+content="([^"]*)"', html, re.I)
-            links = sorted(set(re.findall(r'href="(https?://[^"#]+)"', html)))
-            text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", html, flags=re.S | re.I)
-            text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text)).strip()
-            out("WEB", sym, r.status_code, r.url[:60], "|", (title.group(1).strip() if title else "")[:90], "|", (desc.group(1) if desc else "")[:220])
-            out("WEBLINKS", sym, [x for x in links if re.search(r"github|gitbook|docs|x\.com|twitter|t\.me|discord|medium|mirror|notion", x)][:12])
-            out("WEBTEXT", sym, text[:650])
-            dl = next((x for x in links if re.search(r"docs|gitbook|notion", x)), None)
-            if dl:
-                rr = http.get(dl, timeout=15)
-                tt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"<script.*?</script>|<style.*?</style>", " ", rr.text, flags=re.S | re.I))).strip()
-                out("DOCS", sym, rr.status_code, dl[:70], tt[:500])
-        except Exception as ex:  # noqa: BLE001
-            out("WEB", sym, "err", str(ex)[:100])
-    time.sleep(0.2)
+        logs += rpc.call("eth_getLogs", [{"address": HOOK, "topics": [TOPIC], "fromBlock": hex(b), "toBlock": hex(e)}])
+    except Exception as ex:  # noqa: BLE001
+        if span > 1000:
+            span = 1000
+            continue
+        out("LOGERR", b, str(ex)[:80])
+    b = e + 1
+out("CAPTURED", len(logs), f"blocks {start}-{head}", f"{time.time() - T0:.0f}s")
+tot = collections.defaultdict(lambda: [0, 0, 0, 0, 0])
+traders, sisters = set(), collections.Counter()
+first = last = None
+for lg in logs:
+    d = lg["data"][2:]
+    w = [d[i:i + 64] for i in range(0, len(d), 64)]
+    quote = "0x" + w[0][-40:]
+    vals = [int(x, 16) for x in w[1:5]]
+    t = tot[quote]
+    for i in range(4):
+        t[i] += vals[i]
+    t[4] += 1
+    traders.add("0x" + w[5][-40:])
+    sisters[lg["topics"][1]] += 1
+    bn = int(lg["blockNumber"], 16)
+    first = bn if first is None else min(first, bn)
+    last = bn if last is None else max(last, bn)
+for quote, (profit, lps, troy, cb, n) in tot.items():
+    out("SUM", f"quote={quote}", f"events={n}", f"profit={profit / 1e18:.4f}", f"toLPs={lps / 1e18:.4f}",
+        f"toTroy={troy / 1e18:.4f}", f"cashback={cb / 1e18:.4f}")
+out("TRADERS", len(traders), "SISTER_POOLS", len(sisters))
+if first:
+    ft = int(rpc.call("eth_getBlockByNumber", [hex(first), False])["timestamp"], 16)
+    lt = int(rpc.call("eth_getBlockByNumber", [hex(last), False])["timestamp"], 16)
+    out("SPAN", datetime.fromtimestamp(ft, timezone.utc).isoformat(), datetime.fromtimestamp(lt, timezone.utc).isoformat())
+day = [lg for lg in logs if int(lg["blockNumber"], 16) > head - 7.8 * 86400]
+out("LAST24H_EVENTS", len(day))
 out("DONE", f"{time.time() - T0:.0f}s")
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
