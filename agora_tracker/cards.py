@@ -230,11 +230,12 @@ def launchpad_token_url(chain_id: int, launchpad: str | None, token: str,
     return url
 
 
-# Platform homepages supplied by the project owner; no token route is inferred.
+# Platform homepages supplied by the project owner; no token route is inferred. Eleos
+# (eleos.fun) shut down on 2026-11-29 like Kleos: its tokens keep their "Eleos" label, but
+# nothing links the dead site any more.
 LAUNCHPAD_PLATFORMS = {
     "ascend": ASCEND_APP,
     "volta": "https://www.volta.family/",
-    "eleos": "https://eleos.fun/",
     "elyxa": "https://elyxa.trade/",
 }
 
