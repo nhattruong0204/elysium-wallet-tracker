@@ -698,6 +698,30 @@ PY
     consensus_state
     tracker_alive
     ;;
+  wallet-probe)
+    # Read-only post-deploy check: installed RPC list, tracker RPC/paper log lines, paper book, alerts, website.
+    need_docker
+    sed -n '/^ *rpc_urls:/,/^ *chain_id:/p' config/config.yaml | grep -oE 'https://[^ /]+' | sed 's#https://##; s/^/CFG|rpc /' || true
+    grep -c "thekleos" config/config.yaml | sed 's/^/CFG|thekleos mentions in installed config: /' || true
+    docker logs --since 15m elysium-wallet-tracker 2>&1 | grep -iE "rpc|paper|head|chain" | grep -v "api.telegram.org" | head -14 | cut -c1-200 | sed 's/^/TLOG|/' || true
+    docker logs --since 15m elysium-ui 2>&1 | grep -iE "rpc|unreachable|collector:" | tail -4 | cut -c1-200 | sed 's/^/ULOG|/' || true
+    psql_admin -At -c "SELECT 'BOOK|' || (value->>'v') FROM service_state WHERE key = 'paper:life-1'" | python3 -c "
+import json, sys
+for line in sys.stdin:
+    if not line.startswith('BOOK|'): continue
+    b = json.loads(line[5:]); st = b['stats']
+    print('BOOK|status=%s cash=%.2f open=%d trades=%d seq=%s created=%s skipped=%s' % (b['status'], b['cash'], len(b['open']), st['trades'], b['seq'], b['created_at'], json.dumps(st.get('skipped'))))
+" || true
+    psql_admin -At -F'|' -c "SELECT 'OUT', status, count(*), max(sent_at) FROM notification_outbox WHERE created_at > now() - interval '15 minutes' GROUP BY status" || true
+    psql_admin -At -F'|' -c "SELECT 'SNAP', source, count(*), max(captured_at) FROM token_market_snapshots WHERE captured_at > now() - interval '15 minutes' GROUP BY source" || true
+    for path in "/" "/api/v1/overview" "/consensus" "/activity" "/api/v1/activity?range=24h&limit=50"; do
+      curl -s -o /tmp/pg.html -m 40 -w "WEB|$path %{http_code} %{time_total}s\n" "http://127.0.0.1:8100$path" || echo "WEB|$path curl failed"
+    done
+    T=$(psql_admin -At -c "SELECT token FROM trades WHERE chain_id = 99901 AND kind = 'BUY' ORDER BY id DESC LIMIT 1")
+    curl -s -m 40 "http://127.0.0.1:8100/token/$T" -o /tmp/tok.html -w "WEB|/token/<recent> %{http_code} %{time_total}s\n" || true
+    echo "WEB|token page thekleos links: $(grep -c 'thekleos' /tmp/tok.html 2>/dev/null)"
+    rm -f /tmp/pg.html /tmp/tok.html
+    ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
     ;;
