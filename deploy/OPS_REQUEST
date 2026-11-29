@@ -1,2 +1,2 @@
-action=web
-# website for #150 (blocked label for 0x4a9c) at 06f34cf, 2026-11-29T04:20Z
+action=wallet-probe
+# post-deploy check 06f34cf: tracker config, block list, paper book 2026-11-29T04:25Z
