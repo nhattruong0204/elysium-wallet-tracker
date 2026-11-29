@@ -704,10 +704,12 @@ PY
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_YUTORI'
-"""Read-only research probe 2: Yutori launch-bundle tree and the 30-day runner study (SQL-side
-aggregation; the tracker container has 256 MB). No keys, no signing, no writes."""
+"""Read-only research probe 3: Yutori's exact HYPE flows (Uniswap v4 Swap events), the dev's
+wallets, the project website, and a clean Montra runner study with a launch-bundle feature.
+No keys, no signing, no writes."""
 import collections
 import os
+import re
 import statistics as st
 import time
 from datetime import datetime, timezone
@@ -717,22 +719,34 @@ import sqlalchemy as sa
 
 from agora_tracker.config import load_config
 from agora_tracker.dburl import resolve_database_url
-from agora_tracker.rpc import RpcClient
+from agora_tracker.launchintel import keccak256
+from agora_tracker.rpc import RpcClient, RpcError
 
 T = "0x5ebd8efb0ff0387702365ec0baccda20621f54eb"
 CHAIN = 99901
 ZERO = "0x" + "0" * 40
 TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+SWAP = "0x" + keccak256(b"Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)").hex()
+PM = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"
+POOL_ID = "0xee608adaff92fff7334dcdabbcfbd0218f617b6a84046f7f48ca6ce2fce385d5"
 LAUNCH_BLOCK = 11845082
 CREATOR = "0x05f13441f87aad4e386f0c9aa08ae8067122fc0a"
 FEE_RECIPIENT = "0xc962f8253a367cf78082b41f813677c2b15e3d50"
+HOLDER_39 = "0x39bdfa92fecefd2d92c6233ce99632ab18bc25e3"
+TREE = """0xfa7e0e2781d69db75cd49260e9b582464448bb9f 0x17d104bb5dd6901192dc68cef4f17c0e1768963d
+0xcb8c1bfae8d32e2ab2588e3845ad6fc85d0ab75b 0x40d9994465381967cb355893f3d7767b66e6f1f3 0xa7ae35b24c7317d2376d07ad974170234b1d9591
+0x46eee5ac48cc7e9b3dac9eddef88d6747fe5f8b4 0x9d9678ae862a69cb8cea0f03c88f62b62cb42c2d 0xd26822e8eb41d9eee55e32b293898d46965b7920
+0xc4f9159c1a5a5030e382163ee267d7e1bf4026f2 0xff7f3a7bc3f5b49120c196e6cbd58f353e8227d7 0xaef707a39572bc70738acab2595671afa243fa97
+0x92e4f55de55050aa05c3113963ac096824e9e7a0 0x6cca034bc4c485120a8522291e75a6433f60423d 0xe6dd74fbf15ff9393a0491da1673aeb42ad0848f
+0x746059ed55833cd00e1e3b65475cab755d25485e 0x7beb8e1f509495ad0a8c765a33f438c26900f16c 0x66cab2813ab96757991e18b739e747f364f28dc6
+0x560dca6ccfcceae9747fc011171b35aad2d9b221 0x102ac94898ea1389024f2c8a2497e54163ef3199 0x6a8a656d0b3c9697a83ad785bb07766c4bf5bdac
+0x98e77b6616d0cce4fb69c6fe89d04fd508608010 0x39bdfa92fecefd2d92c6233ce99632ab18bc25e3 0x05f13441f87aad4e386f0c9aa08ae8067122fc0a""".split()
 T0 = time.time()
 cfg = load_config("/config/config.yaml")
-eng = sa.create_engine(resolve_database_url(),
-                       connect_args={"options": "-c default_transaction_read_only=on"})
-rpc = RpcClient(cfg.chain.rpc_urls, timeout=20, max_retries=3)
+eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
+rpc = RpcClient(cfg.chain.rpc_urls, timeout=20, max_retries=3, batch_size=40)
 http = requests.Session()
-http.headers.update({"user-agent": "elysium-wallet-tracker research probe", "accept": "application/json"})
+http.headers.update({"user-agent": "Mozilla/5.0 (research probe)", "accept": "*/*"})
 MUTED = set(os.environ.get("TRACKING_MUTED_WALLETS", "").split())
 BLOCKED = set(os.environ.get("TRACKING_BLOCKED_WALLETS", "").split())
 
@@ -746,215 +760,219 @@ def q(sql, **p):
         return [dict(r) for r in c.execute(sa.text(sql), p).mappings()]
 
 
-def ts(x):
-    return datetime.fromtimestamp(x, timezone.utc).strftime("%m-%d %H:%M:%S") if x else "-"
+def s128(word):
+    v = int(word, 16)
+    return v - (1 << 256) if v >= 1 << 255 else v
 
 
-def code_kind(a):
+def getlogs(flt, b0, b1, span=10000):
+    res, b = [], b0
+    while b <= b1:
+        e = min(b1, b + span - 1)
+        try:
+            res += rpc.call("eth_getLogs", [{**flt, "fromBlock": hex(b), "toBlock": hex(e)}])
+        except Exception as ex:  # noqa: BLE001
+            if span > 1000:
+                span = 1000
+                continue
+            out("LOGERR", b, str(ex)[:80])
+        b = e + 1
+    return res
+
+
+def senders(txs):
+    txs = list(dict.fromkeys(txs))
+    got = {}
+    for i in range(0, len(txs), 40):
+        chunk = txs[i:i + 40]
+        rs = rpc.batch([("eth_getTransactionByHash", [h]) for h in chunk])
+        for h, r in zip(chunk, rs):
+            got[h] = (r or {}).get("from", "").lower() if not isinstance(r, RpcError) else ""
+    return got
+
+
+# ---------------------------------------------------------------- A. Yutori HYPE flows
+out("SWAP_TOPIC", SWAP)
+blocks_per_min = 7.9 * 60
+end = LAUNCH_BLOCK + int(6 * 60 * blocks_per_min)            # first ~6 hours
+sw = getlogs({"address": PM, "topics": [SWAP, POOL_ID]}, LAUNCH_BLOCK, end)
+out("SWAPS_6H", len(sw))
+rows = []
+for lg in sw:
+    d = lg["data"][2:]
+    words = [d[i:i + 64] for i in range(0, len(d), 64)]
+    a0, a1 = s128(words[0]) / 1e18, s128(words[1]) / 1e18
+    rows.append((int(lg["blockNumber"], 16), int(lg["logIndex"], 16), lg["transactionHash"], a0, a1))
+rows.sort()
+first = rows[0] if rows else None
+out("FIRST_SWAP", first)
+snd = senders([r[2] for r in rows])
+tree = set(TREE)
+# orientation: the launch tx is a buy of YTR paid in HYPE
+launch_rows = [r for r in rows if r[0] == LAUNCH_BLOCK]
+out("LAUNCH_SWAPS", [(round(r[3], 4), round(r[4] / 1e7, 3)) for r in launch_rows])
+buy_sign = 1 if sum(r[4] for r in launch_rows) > 0 else -1       # sign of YTR delta on a buy
+
+
+def hype_in(r):            # HYPE paid by the swapper on a buy (>0), received on a sell (<0)
+    return -r[3] * buy_sign if buy_sign == 1 else r[3]
+
+
+per = collections.defaultdict(lambda: {"in": 0.0, "out": 0.0, "n": 0})
+by_window = collections.defaultdict(lambda: {"vol": 0.0, "tree_vol": 0.0, "n": 0, "tree_n": 0})
+for r in rows:
+    w = snd.get(r[2], "")
+    h = hype_in(r)
+    p = per[w]
+    p["n"] += 1
+    if h > 0:
+        p["in"] += h
+    else:
+        p["out"] += -h
+    mins = (r[0] - LAUNCH_BLOCK) / blocks_per_min
+    k = "0-5m" if mins < 5 else "5-30m" if mins < 30 else "30-120m" if mins < 120 else "2-6h"
+    by_window[k]["vol"] += abs(h)
+    by_window[k]["n"] += 1
+    if w in tree:
+        by_window[k]["tree_vol"] += abs(h)
+        by_window[k]["tree_n"] += 1
+for k in ("0-5m", "5-30m", "30-120m", "2-6h"):
+    v = by_window[k]
+    out("WINDOW", k, f"swaps={v['n']} vol={v['vol']:.1f}H tree_swaps={v['tree_n']} tree_vol={v['tree_vol']:.1f}H"
+                     f" ({100 * v['tree_vol'] / max(v['vol'], 1e-9):.0f}%)")
+t_in = sum(per[w]["in"] for w in tree)
+t_out = sum(per[w]["out"] for w in tree)
+out("TREE_HYPE", f"paid {t_in:.2f}H received {t_out:.2f}H net {t_out - t_in:+.2f}H over {sum(per[w]['n'] for w in tree)} swaps (first 6 h)")
+for w in sorted(tree, key=lambda w: -(per[w]["out"] - per[w]["in"]))[:24]:
+    if per[w]["n"]:
+        out("TREEW", w, f"in={per[w]['in']:.2f}H out={per[w]['out']:.2f}H net={per[w]['out'] - per[w]['in']:+.2f}H swaps={per[w]['n']}")
+nonzero = [(w, p) for w, p in per.items() if w and w not in tree]
+first30 = collections.defaultdict(float)
+for r in rows:
+    if (r[0] - LAUNCH_BLOCK) / blocks_per_min < 30 and hype_in(r) > 0:
+        first30[snd.get(r[2], "")] += hype_in(r)
+out("OUTSIDE_BUYERS_30M", len([w for w in first30 if w not in tree]),
+    f"paid {sum(v for w, v in first30.items() if w not in tree):.1f}H")
+for w, v in sorted(((w, v) for w, v in first30.items() if w not in tree), key=lambda kv: -kv[1])[:12]:
+    out("BUYER30", w, f"{v:.2f}H", f"net6h={per[w]['out'] - per[w]['in']:+.2f}H", "muted" if w in MUTED else "")
+# the dev's wallets
+for a in (CREATOR, FEE_RECIPIENT, HOLDER_39):
     try:
-        c = rpc.call("eth_getCode", [a, "latest"])
-    except Exception:  # noqa: BLE001
-        return "?"
-    if c in ("0x", "0x0", None):
-        return "EOA"
-    if c.startswith("0xef0100"):
-        return "EOA+7702->" + "0x" + c[8:48]
-    return f"contract({(len(c) - 2) // 2}B)"
-
-
-# ---------------------------------------------------------------- A. launch bundle tree
-head = int(rpc.call("eth_blockNumber", []), 16)
-end = LAUNCH_BLOCK + 4 * 28_500                     # ~4 h at ~7.9 blocks/s
-logs, b, span = [], LAUNCH_BLOCK, 10000
-while b <= end:
-    e = min(end, b + span - 1)
-    try:
-        logs += rpc.call("eth_getLogs", [{"address": T, "topics": [TRANSFER], "fromBlock": hex(b), "toBlock": hex(e)}])
+        nonce = int(rpc.call("eth_getTransactionCount", [a, "latest"]), 16)
+        bal = int(rpc.call("eth_getBalance", [a, "latest"]), 16) / 1e18
     except Exception as ex:  # noqa: BLE001
-        if span > 1000:
-            span = 1000
-            continue
-        out("LOGERR", b, str(ex)[:80])
-    b = e + 1
-tr = []
-for lg in logs:
-    if len(lg["topics"]) < 3:
-        continue
-    tr.append((int(lg["blockNumber"], 16), int(lg["logIndex"], 16), lg["transactionHash"],
-               "0x" + lg["topics"][1][-40:], "0x" + lg["topics"][2][-40:], int(lg["data"], 16) / 1e18))
-tr.sort()
-out("LOGS4H", len(tr), f"blocks {LAUNCH_BLOCK}-{end}")
-bt_cache = {}
-
-
-def btime(n):
-    if n not in bt_cache:
-        bt_cache[n] = int(rpc.call("eth_getBlockByNumber", [hex(n), False])["timestamp"], 16)
-    return bt_cache[n]
-
-
-# block -> time by interpolation from a few anchors
-anchors = [LAUNCH_BLOCK + i * 14_250 for i in range(0, 9)]
-ats = [(a, btime(a)) for a in anchors]
-
-
-def time_of(blk):
-    for (a1, t1), (a2, t2) in zip(ats, ats[1:]):
-        if a1 <= blk <= a2:
-            return t1 + (t2 - t1) * (blk - a1) / (a2 - a1)
-    return ats[-1][1]
-
-
-for addr in (CREATOR, FEE_RECIPIENT, "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1", "0x836b336fca26913176efc45a5a6e5e72cd7bd13b",
-             "0x871751aa324b9a148961302a4c1316084862c0b7", "0xc39f7e7ea5f6b65a384e76cc6225f9b5a872fbc5",
-             "0x6b1216a40b65c83e9c9e18a562c446697b8cf8ec", "0xfa7e0e2781d69db75cd49260e9b582464448bb9f",
-             "0x17d104bb5dd6901192dc68cef4f17c0e1768963d", "0xb1000000096bd2f8ca9b6883182eccaf31e7c3fd"):
-    out("CODE", addr, code_kind(addr))
-# what the launch tx did, leg by leg
-for x in tr:
-    if x[2] == "0x0b6bcc14ed6dea863afa3aa1dba425984d8754cc10a880258078039cd036b464":
-        out("LAUNCHTX", f"li={x[1]}", f"{x[3][:10]}->{x[4]}", f"{x[5] / 1e7:.2f}% supply")
-# The pool side: addresses that both send to many and receive from many (PoolManager / routers)
-send_n = collections.Counter(x[3] for x in tr)
-recv_n = collections.Counter(x[4] for x in tr)
-pools = {a for a, n in send_n.most_common(8) if n >= 50 and recv_n[a] >= 50}
-out("POOLSIDE", sorted(pools), [(a[:10], send_n[a], recv_n[a]) for a in pools])
-# tree: start from the launch-tx recipients; add any wallet that got tokens from a tree wallet
-# directly (not via the pool side), or in a transaction the tree wallet itself sent
-launch_rcpt = {x[4] for x in tr if x[0] == LAUNCH_BLOCK and x[4] not in pools and x[4] != ZERO}
-tree = set(launch_rcpt) | {CREATOR}
-txfrom = {}
-
-
-def sender(txh):
-    if txh not in txfrom:
-        txfrom[txh] = (rpc.call("eth_getTransactionByHash", [txh]) or {}).get("from", "").lower()
-    return txfrom[txh]
-
-
-changed = True
-while changed:
-    changed = False
-    for x in tr:
-        f, t = x[3], x[4]
-        if t in tree or t in pools or t == ZERO:
-            continue
-        if f in tree or (f in pools and x[0] <= LAUNCH_BLOCK + 2000 and sender(x[2]) in tree):
-            tree.add(t)
-            changed = True
-out("TREE", len(tree), "wallets in the launch bundle tree")
-got = collections.defaultdict(float)
-sold = collections.defaultdict(float)
-sold_at = collections.defaultdict(list)
-for x in tr:
-    if x[4] in tree:
-        got[x[4]] += x[5]
-    if x[3] in tree and x[4] in pools:
-        sold[x[3]] += x[5]
-        sold_at[x[3]].append((x[0], x[5]))
-total_sold = sum(sold.values())
-out("TREE_SOLD", f"{total_sold / 1e7:.2f}% of supply sold into the pool side within 4 h")
-# price at sale: nearest stored snapshot price (HYPE per token)
-snaps = q("SELECT extract(epoch FROM captured_at)::float AS t, price_hype::float AS p FROM token_market_snapshots "
-          "WHERE chain_id = :c AND token = :t AND captured_at < to_timestamp(:e) ORDER BY captured_at", c=CHAIN, t=T,
-          e=time_of(end) + 3600)
-hype_est = 0.0
-by_hour = collections.defaultdict(float)
-for w, lst in sold_at.items():
-    for blk, amt in lst:
-        tt = time_of(blk)
-        near = min(snaps, key=lambda s: abs(s["t"] - tt)) if snaps else None
-        if near:
-            hype_est += amt * near["p"]
-        by_hour[int((tt - time_of(LAUNCH_BLOCK)) // 1800) * 30] += amt
-out("TREE_HYPE_EST", f"~{hype_est:.0f} HYPE at the nearest snapshot price (upper bound; ignores price impact)")
-out("TREE_SELL_TIMING", [(f"+{k}m", f"{v / 1e7:.2f}%") for k, v in sorted(by_hour.items())])
-out("FIRST_SNAPSHOT", ts(snaps[0]["t"]) if snaps else "-", snaps[0]["p"] if snaps else "")
-for w in sorted(tree, key=lambda a: -got[a])[:30]:
-    first = next((x[0] for x in tr if x[4] == w), None)
-    out("TW", w, f"got={got[w] / 1e7:.2f}%", f"sold={sold[w] / 1e7:.2f}%", f"first=+{(first or 0) - LAUNCH_BLOCK}blk",
-        "muted" if w in MUTED else "blocked" if w in BLOCKED else "")
-# are today's top holders connected to the tree (received YTR straight from a tree wallet)?
-bal = collections.defaultdict(float)
-for x in tr:
-    bal[x[3]] -= x[5]
-    bal[x[4]] += x[5]
-direct = collections.defaultdict(float)
-for x in tr:
-    if x[3] in tree and x[4] not in tree and x[4] not in pools and x[4] != ZERO:
-        direct[x[4]] += x[5]
-out("DIRECT_FROM_TREE", len(direct), "non-tree wallets got YTR straight from a tree wallet in 4 h",
-    [(a[:10], f"{v / 1e7:.2f}%") for a, v in sorted(direct.items(), key=lambda kv: -kv[1])[:10]])
-out("FEE_RECIPIENT_IN_TREE", FEE_RECIPIENT in tree, f"got={got.get(FEE_RECIPIENT, 0) / 1e7:.3f}%")
-# who sends the periodic small transfers to 0x91db3c43 (tracked; 33 TRANSFER_INs)?
-for w in ("0x91db3c4396966e0d768689cf75f31d60e0422101", "0x246730c82b24ebe75c285c84b734e7415a0c8d7e"):
-    rows = q("SELECT tx_hash FROM trades WHERE chain_id = :c AND token = :t AND wallet = :w ORDER BY block_number LIMIT 3",
-             c=CHAIN, t=T, w=w)
-    for r in rows[:2]:
-        txn = rpc.call("eth_getTransactionByHash", [r["tx_hash"]]) or {}
-        out("PERIODIC", w[:10], r["tx_hash"][:12], "from", txn.get("from"), "to", txn.get("to"),
-            f"value={int(txn.get('value', '0x0'), 16) / 1e18:.3f}", "input", (txn.get("input") or "")[:10])
+        nonce, bal = "?", str(ex)[:40]
+    out("WALLET", a, f"nonce={nonce}", f"balance={bal}")
+xfer = getlogs({"address": T, "topics": [TRANSFER]}, LAUNCH_BLOCK, end)
+for lg in xfer:
+    f, t_ = "0x" + lg["topics"][1][-40:], "0x" + lg["topics"][2][-40:]
+    if CREATOR in (f, t_) or HOLDER_39 in (f, t_):
+        out("DEVXFER", f"+{(int(lg['blockNumber'], 16) - LAUNCH_BLOCK) / blocks_per_min:.1f}m", f[:10], "->", t_[:10],
+            f"{int(lg['data'], 16) / 1e25:.3f}%")
+# website
+try:
+    r = http.get("https://yutori.trade/", timeout=15)
+    html = r.text
+    title = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    desc = re.search(r'<meta[^>]+name="description"[^>]+content="([^"]*)"', html, re.I)
+    links = sorted(set(re.findall(r'href="(https?://[^"#]+)"', html)))
+    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", html, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    out("WEB", r.status_code, f"bytes={len(html)}", "title=", (title.group(1).strip() if title else "")[:100])
+    out("WEBDESC", (desc.group(1) if desc else "")[:200])
+    out("WEBLINKS", [x for x in links if not re.search(r"fonts|googleapis|gstatic|cdn", x)][:25])
+    out("WEBTEXT", text[:700])
+    for path in ("/docs", "/app", "/team", "/about"):
+        try:
+            rr = http.get("https://yutori.trade" + path, timeout=10, allow_redirects=True)
+            tt = re.search(r"<title[^>]*>(.*?)</title>", rr.text, re.S | re.I)
+            out("WEBPATH", path, rr.status_code, rr.url[:80], (tt.group(1).strip() if tt else "")[:80], f"bytes={len(rr.text)}")
+        except Exception as ex:  # noqa: BLE001
+            out("WEBPATH", path, "err", str(ex)[:60])
+except Exception as ex:  # noqa: BLE001
+    out("WEB", "err", str(ex)[:100])
 out("PART_A_DONE", f"{time.time() - T0:.0f}s")
 
-# ---------------------------------------------------------------- B. runner study (SQL-side)
+# ---------------------------------------------------------------- B. clean Montra runner study
 HUSD = q("SELECT hype_usd::float AS u FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1")[0]["u"]
 study = q("""
 WITH r AS (SELECT date_trunc('hour', observed_at) AS h, avg(hype_usd)::float AS u FROM hype_usd_rates
            WHERE observed_at > now() - interval '32 days' GROUP BY 1),
+m AS (SELECT address FROM token_profiles WHERE chain_id = :c AND launchpad = 'montra'
+        AND launched_at > now() - interval '30 days'),
 s AS (SELECT s.token, s.captured_at AS t, s.price_hype::float AS p, s.mcap_hype::float * coalesce(r.u, :hu) AS usd
-      FROM token_market_snapshots s LEFT JOIN r ON r.h = date_trunc('hour', s.captured_at)
-      WHERE s.chain_id = :c AND s.captured_at > now() - interval '30 days' AND s.mcap_hype > 0 AND s.price_hype > 0),
-k AS (SELECT token, min(t) FILTER (WHERE usd >= 50000) AS t50 FROM s GROUP BY token HAVING max(usd) >= 50000),
-j AS (SELECT s.*, k.t50 FROM s JOIN k USING (token))
+      FROM token_market_snapshots s JOIN m ON m.address = s.token
+      LEFT JOIN r ON r.h = date_trunc('hour', s.captured_at)
+      WHERE s.chain_id = :c AND s.mcap_hype > 0 AND s.price_hype > 0),
+l AS (SELECT s.*, lead(s.usd) OVER (PARTITION BY s.token ORDER BY s.t) AS nxt FROM s),
+k AS (SELECT token, min(t) FILTER (WHERE usd >= 50000 AND nxt >= 50000) AS t50 FROM l GROUP BY token),
+j AS (SELECT l.*, k.t50 FROM l JOIN k USING (token) WHERE k.t50 IS NOT NULL)
 SELECT j.token, extract(epoch FROM j.t50)::bigint AS t50,
        (array_agg(j.p ORDER BY j.t) FILTER (WHERE j.t >= j.t50))[1] AS p50,
-       max(j.p) FILTER (WHERE j.t >= j.t50) AS pmax,
        (array_agg(j.p ORDER BY j.t) FILTER (WHERE j.t >= j.t50 + interval '24 hours'))[1] AS p24,
-       (array_agg(j.p ORDER BY j.t) FILTER (WHERE j.t >= j.t50 + interval '6 hours'))[1] AS p6,
-       max(j.usd) AS peak, (array_agg(j.usd ORDER BY j.t DESC))[1] AS last_usd,
-       extract(epoch FROM max(j.t))::bigint AS last_t,
-       extract(epoch FROM min(j.t) FILTER (WHERE j.usd >= 100000))::bigint AS t100,
-       extract(epoch FROM min(j.t) FILTER (WHERE j.usd >= 500000))::bigint AS t500,
-       extract(epoch FROM min(j.t) FILTER (WHERE j.usd >= 1000000))::bigint AS t1m,
-       p.symbol, p.launchpad, extract(epoch FROM p.launched_at)::bigint AS launch
+       (array_agg(j.usd ORDER BY j.usd DESC))[3] AS peak3,
+       (array_agg(j.usd ORDER BY j.t DESC))[1] AS last_usd,
+       extract(epoch FROM min(j.t) FILTER (WHERE j.usd >= 100000 AND j.nxt >= 100000))::bigint AS t100,
+       extract(epoch FROM min(j.t) FILTER (WHERE j.usd >= 250000 AND j.nxt >= 250000))::bigint AS t250,
+       extract(epoch FROM min(j.t) FILTER (WHERE j.usd >= 1000000 AND j.nxt >= 1000000))::bigint AS t1m,
+       p.symbol, extract(epoch FROM p.launched_at)::bigint AS launch
 FROM j LEFT JOIN token_profiles p ON p.chain_id = :c AND p.address = j.token
-GROUP BY j.token, j.t50, p.symbol, p.launchpad, p.launched_at""", c=CHAIN, hu=HUSD)
-out("STUDY", len(study), "tokens reached $50K in 30 days", f"hype_usd={HUSD}")
+GROUP BY j.token, j.t50, p.symbol, p.launched_at""", c=CHAIN, hu=HUSD)
+out("MSTUDY", len(study), "Montra tokens launched in 30 days held $50K for 2+ snapshots")
 toks = [s["token"] for s in study]
-early = collections.defaultdict(dict)        # token -> wallet -> (first buy ts, hype)
+early = collections.defaultdict(dict)
 if toks:
-    for r in q("""SELECT t.token, t.wallet, extract(epoch FROM min(t.block_time))::bigint AS f,
-                         sum(coalesce(t.hype_wei, 0))::float / 1e18 AS h
-                  FROM trades t WHERE t.chain_id = :c AND t.kind = 'BUY' AND t.token = ANY(:toks)
-                  GROUP BY t.token, t.wallet""", c=CHAIN, toks=toks):
-        early[r["token"]][r["wallet"]] = (r["f"], r["h"])
+    for r in q("""SELECT token, wallet, extract(epoch FROM min(block_time))::bigint AS f FROM trades
+                  WHERE chain_id = :c AND kind = 'BUY' AND token = ANY(:toks) GROUP BY token, wallet""", c=CHAIN, toks=toks):
+        early[r["token"]][r["wallet"]] = r["f"]
 for s in study:
     launch = s["launch"] or s["t50"]
     s["age50"] = (s["t50"] - launch) / 60
     ew = early.get(s["token"], {})
-    s["indep"] = {w for w, (f, h) in ew.items() if f <= s["t50"] and f - launch > 60 and w not in MUTED and w not in BLOCKED}
-    s["snip"] = {w for w, (f, h) in ew.items() if f - launch <= 60}
-    s["late"] = {w for w, (f, h) in ew.items() if f > s["t50"] and w not in MUTED and w not in BLOCKED}
-    s["peak_x"] = (s["pmax"] / s["p50"]) if s["p50"] else None
+    s["indep"] = {w for w, f in ew.items() if launch + 60 < f <= s["t50"] and w not in MUTED and w not in BLOCKED}
     s["x24"] = (s["p24"] / s["p50"]) if s["p24"] and s["p50"] else None
-    s["x6"] = (s["p6"] / s["p50"]) if s["p6"] and s["p50"] else None
-# socials for the study set (Agora detail), and Montra fee / creator / bundle facts for Montra tokens
-for s in study:
     try:
-        j = http.get(f"https://api.agoradex.app/api/tokens/{s['token']}", timeout=12).json()
+        mc = http.get(f"https://api.montramarkets.xyz/api/tokens/{s['token']}", timeout=12).json()
     except Exception:  # noqa: BLE001
-        j = {}
-    links = (j or {}).get("links") or {}
-    s["x"] = bool(links.get("x") or links.get("twitter"))
-    s["tg"] = bool(links.get("telegram"))
-    s["web"] = bool(links.get("website"))
-    s["creator"] = (j or {}).get("creator")
-    s["holders"] = (j or {}).get("holders")
-    time.sleep(0.1)
+        mc = {}
+    md = mc.get("metadata") or {}
+    pool = mc.get("pool") or {}
+    s["x"] = bool(md.get("twitter"))
+    s["web"] = bool(md.get("website"))
+    s["tg"] = bool(md.get("telegram"))
+    s["desc"] = len((mc.get("description") or "").strip()) >= 30
+    s["holders"] = mc.get("holders")
+    s["fee"] = (pool.get("totalFeePips") or mc.get("totalFeePips"))
+    s["antisnipe"] = bool(pool.get("earlyBuyFeeStartPips"))
+    s["creator"] = mc.get("creator")
+    s["mcap_now"] = float(mc.get("marketCapUsd") or 0)
+    s["grad_min"] = (((mc.get("graduation") or {}).get("graduatedAt") or 0) / 1000 - launch) / 60 if (mc.get("graduation") or {}).get("graduatedAt") else None
+    lb = mc.get("launchBlock")
+    s["bundle"] = None
+    if lb:
+        try:
+            lg = rpc.call("eth_getLogs", [{"address": s["token"], "topics": [TRANSFER], "fromBlock": hex(int(lb)), "toBlock": hex(int(lb))}])
+            tx0 = mc.get("launchTx")
+            got = collections.defaultdict(float)
+            for x in lg:
+                if x["transactionHash"] != tx0:
+                    continue
+                f_, t_ = "0x" + x["topics"][1][-40:], "0x" + x["topics"][2][-40:]
+                if f_ == PM:
+                    got[t_] += int(x["data"], 16)
+            sup = int(mc.get("supply") or 10 ** 27)
+            s["bundle"] = 100 * sum(got.values()) / sup
+            s["bundle_wallets"] = len(got)
+        except Exception:  # noqa: BLE001
+            pass
+    time.sleep(0.08)
+real = [s for s in study if (s["holders"] or 0) >= 100]
+out("MREAL", len(real), "with 100+ holders now")
 
 
-def cls(s):
-    return "1M+" if s["peak"] >= 1e6 else "500K-1M" if s["peak"] >= 5e5 else "100K-500K" if s["peak"] >= 1e5 else "50K-100K"
+def peak(s):
+    return s["peak3"] or 0
 
 
 def med(v, f="{:.1f}"):
@@ -962,61 +980,56 @@ def med(v, f="{:.1f}"):
     return f.format(st.median(v)) if v else "-"
 
 
-groups = collections.defaultdict(list)
-for s in study:
-    groups[cls(s)].append(s)
-for g in ("1M+", "500K-1M", "100K-500K", "50K-100K"):
-    ss = groups.get(g, [])
+def odds(name, ss):
     if not ss:
-        out("GROUP", g, 0)
-        continue
+        return
     n = len(ss)
-    out("GROUP", g, n, f"pads={collections.Counter(s['launchpad'] for s in ss).most_common(4)}",
-        f"age_at_50K_min_median={med([s['age50'] for s in ss])}",
-        f"indep_tracked_before_50K_median={med([len(s['indep']) for s in ss])}",
-        f"snipers_median={med([len(s['snip']) for s in ss])}",
-        f"X={sum(s['x'] for s in ss)}/{n} TG={sum(s['tg'] for s in ss)}/{n} web={sum(s['web'] for s in ss)}/{n}",
-        f"x6h_from_50K={med([s['x6'] for s in ss], '{:.2f}')}", f"x24h_from_50K={med([s['x24'] for s in ss], '{:.2f}')}",
-        f"peak_x_from_50K={med([s['peak_x'] for s in ss], '{:.2f}')}",
-        f"now_vs_peak={med([s['last_usd'] / s['peak'] for s in ss], '{:.2f}')}",
-        f"holders_now_median={med([s['holders'] for s in ss], '{:.0f}')}")
-# continuation odds from the $50K checkpoint, by feature
-reached = lambda s, th: s["peak"] >= th  # noqa: E731
-for name, f in (("all", lambda s: True), ("montra", lambda s: s["launchpad"] == "montra"),
-                ("eleos", lambda s: s["launchpad"] == "eleos"),
-                ("X+web", lambda s: s["x"] and s["web"]), ("no X", lambda s: not s["x"]),
-                ("age50<60m", lambda s: s["age50"] < 60), ("age50 1-6h", lambda s: 60 <= s["age50"] < 360),
-                ("age50>6h", lambda s: s["age50"] >= 360),
-                ("indep>=3", lambda s: len(s["indep"]) >= 3), ("indep=0", lambda s: len(s["indep"]) == 0),
-                ("montra+X+web+indep>=2", lambda s: s["launchpad"] == "montra" and s["x"] and s["web"] and len(s["indep"]) >= 2)):
-    ss = [s for s in study if f(s)]
-    if not ss:
-        continue
-    out("ODDS", name, f"n={len(ss)}", f"to100K={sum(reached(s, 1e5) for s in ss) / len(ss):.0%}",
-        f"to250K={sum(reached(s, 2.5e5) for s in ss) / len(ss):.0%}", f"to500K={sum(reached(s, 5e5) for s in ss) / len(ss):.0%}",
-        f"to1M={sum(reached(s, 1e6) for s in ss) / len(ss):.0%}",
-        f"x24_median={med([s['x24'] for s in ss], '{:.2f}')}", f"x24>1={sum(1 for s in ss if s['x24'] and s['x24'] > 1)}/{sum(1 for s in ss if s['x24'])}")
-for s in sorted(study, key=lambda s: -s["peak"])[:40]:
-    out("RUNNER", s["token"], (s["symbol"] or "")[:12], s["launchpad"], f"peak=${s['peak']:,.0f}", f"now=${s['last_usd']:,.0f}",
-        f"age50={s['age50']:.0f}m", f"to100K={(s['t100'] - (s['launch'] or s['t50'])) / 3600:.1f}h" if s["t100"] else "",
-        f"indep={len(s['indep'])}", f"snip={len(s['snip'])}", f"X={int(s['x'])}W={int(s['web'])}TG={int(s['tg'])}",
-        f"holders={s['holders']}", f"x24={s['x24']:.2f}" if s["x24"] else "x24=-", f"peakx={s['peak_x']:.1f}" if s["peak_x"] else "",
-        f"creator={(s['creator'] or '')[:10]}")
-# wallets early (before $50K, not in the first minute) in many winners vs losers
+    out("MODDS", name, f"n={n}", f"to100K={sum(peak(s) >= 1e5 for s in ss) / n:.0%}",
+        f"to250K={sum(peak(s) >= 2.5e5 for s in ss) / n:.0%}", f"to500K={sum(peak(s) >= 5e5 for s in ss) / n:.0%}",
+        f"to1M={sum(peak(s) >= 1e6 for s in ss) / n:.0%}", f"x24_med={med([s['x24'] for s in ss], '{:.2f}')}",
+        f"x24>1={sum(1 for s in ss if s['x24'] and s['x24'] > 1)}/{sum(1 for s in ss if s['x24'])}")
+
+
+odds("all", real)
+odds("X+web", [s for s in real if s["x"] and s["web"]])
+odds("X+web+desc", [s for s in real if s["x"] and s["web"] and s["desc"]])
+odds("no X", [s for s in real if not s["x"]])
+odds("bundle<5%", [s for s in real if s["bundle"] is not None and s["bundle"] < 5])
+odds("bundle5-20%", [s for s in real if s["bundle"] is not None and 5 <= s["bundle"] < 20])
+odds("bundle>=20%", [s for s in real if s["bundle"] is not None and s["bundle"] >= 20])
+odds("antisnipe", [s for s in real if s["antisnipe"]])
+odds("no antisnipe", [s for s in real if not s["antisnipe"]])
+odds("fee<=1%", [s for s in real if s["fee"] and int(s["fee"]) <= 10000])
+odds("fee>1%", [s for s in real if s["fee"] and int(s["fee"]) > 10000])
+odds("age50<30m", [s for s in real if s["age50"] < 30])
+odds("age50 30m-6h", [s for s in real if 30 <= s["age50"] < 360])
+odds("age50>6h", [s for s in real if s["age50"] >= 360])
+odds("indep>=2", [s for s in real if len(s["indep"]) >= 2])
+odds("indep=0", [s for s in real if not s["indep"]])
+odds("X+web+indep>=2", [s for s in real if s["x"] and s["web"] and len(s["indep"]) >= 2])
+odds("X+web+bundle<20%", [s for s in real if s["x"] and s["web"] and s["bundle"] is not None and s["bundle"] < 20])
+for s in sorted(real, key=lambda s: -peak(s))[:30]:
+    out("MRUN", s["token"], (s["symbol"] or "")[:12], f"peak3=${peak(s):,.0f}", f"now=${s['mcap_now']:,.0f}",
+        f"holders={s['holders']}", f"age50={s['age50']:.0f}m", f"to100K={(s['t100'] - (s['launch'] or s['t50'])) / 3600:.1f}h" if s["t100"] else "",
+        f"bundle={s['bundle']:.1f}%/{s.get('bundle_wallets')}w" if s["bundle"] is not None else "bundle=?",
+        f"X={int(s['x'])}W={int(s['web'])}TG={int(s['tg'])}D={int(s['desc'])}", f"fee={s['fee']}",
+        f"anti={int(s['antisnipe'])}", f"indep={len(s['indep'])}", f"x24={s['x24']:.2f}" if s["x24"] else "x24=-",
+        f"grad={s['grad_min']:.0f}m" if s["grad_min"] is not None else "")
 hits, seen = collections.Counter(), collections.Counter()
-for s in study:
+for s in real:
     for w in s["indep"]:
         seen[w] += 1
-        if s["peak"] >= 250_000:
+        if peak(s) >= 250_000:
             hits[w] += 1
-rank = {r["address"]: r["rank"] for r in q(
-    "SELECT e.address, e.rank FROM leaderboard_snapshot_entries e WHERE e.snapshot_id = "
-    "(SELECT max(id) FROM leaderboard_snapshots WHERE chain_id = :c AND complete AND row_count > 50)", c=CHAIN)}
-for w, n in sorted(seen.items(), key=lambda kv: (-hits[kv[0]], -kv[1]))[:25]:
-    out("EARLYW", w, f"early_in_250K+={hits[w]}", f"early_in_any_50K+={n}", f"hit={hits[w] / n:.0%}", f"rank={rank.get(w)}")
-# creators that launched more than one study token
-cr = collections.Counter(s["creator"] for s in study if s["creator"])
-out("REPEAT_CREATORS", [(c[:10], n) for c, n in cr.most_common(8) if n > 1])
+for w, n in sorted(seen.items(), key=lambda kv: (-hits[kv[0]], -kv[1]))[:20]:
+    out("MEARLYW", w, f"early_in_250K+={hits[w]}", f"early_in_any={n}", f"hit={hits[w] / n:.0%}",
+        "muted" if w in MUTED else "", "in_yutori_before_50K" if w in next((x["indep"] for x in real if x["token"] == T), set()) else "")
+yt = next((s for s in study if s["token"] == T), None)
+if yt:
+    out("YUTORI_ROW", f"age50={yt['age50']:.0f}m", f"bundle={yt['bundle']}", f"indep={sorted(yt['indep'])}", f"x24={yt['x24']}",
+        f"peak3={peak(yt):,.0f}")
+cr = collections.Counter(s["creator"] for s in real if s["creator"])
+out("MREPEAT_CREATORS", [(c, n) for c, n in cr.most_common(6) if n > 1])
 out("DONE", f"{time.time() - T0:.0f}s")
 PY_YUTORI
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-420 || true
