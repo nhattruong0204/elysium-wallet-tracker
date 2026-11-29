@@ -699,117 +699,13 @@ PY
     tracker_alive
     ;;
   wallet-probe)
-    # Read-only: Eleos token health (Agora now vs what followers paid) and wallets that buy Eleos
-    # launches fast and sell within minutes (7 days of tracked-wallet trades and alerts).
+    # Read-only: trade alerts actually SENT to Telegram by launchpad and by wallet, 24 h and 72 h.
     need_docker
-    rm -rf /tmp/ep && mkdir -p /tmp/ep
-    psql_admin -At -c "SELECT launchpad || '|' || count(*) FROM token_profiles WHERE chain_id = 99901 AND launched_at > now() - interval '14 days' GROUP BY launchpad ORDER BY count(*) DESC LIMIT 12" | sed 's/^/POP|/' || true
-    psql_admin -c "COPY (SELECT t.wallet, t.token, t.kind, extract(epoch FROM t.block_time)::bigint, coalesce(t.hype_wei, 0)::text, t.qty::text, coalesce(m.decimals, 18), coalesce(p.launchpad, ''), coalesce(extract(epoch FROM p.launched_at)::bigint, 0), coalesce(p.symbol, '') FROM trades t LEFT JOIN token_profiles p ON p.chain_id = t.chain_id AND p.address = t.token LEFT JOIN token_metadata m ON m.chain_id = t.chain_id AND m.address = t.token WHERE t.chain_id = 99901 AND t.kind IN ('BUY', 'SELL') AND t.block_time > now() - interval '7 days') TO STDOUT WITH CSV" > /tmp/ep/legs.csv || true
-    psql_admin -c "COPY (SELECT lower(payload->>'wallet'), lower(payload->>'token'), extract(epoch FROM created_at)::bigint FROM notification_outbox WHERE payload->>'type' = 'trade' AND created_at > now() - interval '7 days') TO STDOUT WITH CSV" > /tmp/ep/alerts.csv || true
-    echo "ROWS|legs=$(wc -l < /tmp/ep/legs.csv) alerts=$(wc -l < /tmp/ep/alerts.csv)"
-    python3 - <<'PY_EP' 2>&1 | cut -c1-330
-import csv, json, statistics as S, time, urllib.request, urllib.error
-from collections import defaultdict
-now = time.time()
-legs = list(csv.reader(open("/tmp/ep/legs.csv")))
-pad, launch, sym = {}, {}, {}
-pos = defaultdict(lambda: {"b": [], "s": []})        # (wallet, token) -> buy/sell legs
-wbuys = defaultdict(int)
-tokbuys = defaultdict(list)                          # token -> [(t, price_hype, wallet)]
-for w, tok, kind, ts, hw, qty, dec, lp, la, sy in legs:
-    ts, hype, q = int(ts), int(hw) / 1e18, int(qty) / 10 ** int(dec)
-    pad[tok], launch[tok], sym[tok] = lp, int(la), sy
-    pos[(w, tok)]["b" if kind == "BUY" else "s"].append((ts, hype))
-    if kind == "BUY":
-        wbuys[w] += 1
-        if q > 0 and hype > 0:
-            tokbuys[tok].append((ts, hype / q, w))
-alerts = list(csv.reader(open("/tmp/ep/alerts.csv")))
-al_w, al_we, al_tot, al_e = defaultdict(int), defaultdict(int), 0, 0
-for w, tok, ts in alerts:
-    al_tot += 1; al_w[w] += 1
-    if pad.get(tok) == "eleos":
-        al_e += 1; al_we[w] += 1
-print("ALERTS7D|trade alerts=%d, on Eleos tokens=%d (%.0f%%)" % (al_tot, al_e, 100 * al_e / max(1, al_tot)))
-# ---- wallets
-rows = []
-for (w, tok), p in pos.items():
-    if pad.get(tok) != "eleos" or not p["b"]:
-        continue
-    fb = min(t for t, _ in p["b"]); fs = min((t for t, _ in p["s"]), default=None)
-    rows.append((w, tok, fb - launch[tok] if launch[tok] else None, (fs - fb) if fs else None,
-                 sum(h for _, h in p["b"]), sum(h for _, h in p["s"]), len(p["b"])))
-byw = defaultdict(list)
-for r in rows:
-    byw[r[0]].append(r)
-out = []
-for w, rs in byw.items():
-    ages = [r[2] for r in rs if r[2] is not None]
-    holds = [r[3] for r in rs if r[3] is not None]
-    nb = sum(r[6] for r in rs)
-    fast = sum(1 for a in ages if a <= 600) / max(1, len(ages))
-    in60 = sum(1 for a in ages if a <= 60) / max(1, len(ages))
-    quick = sum(1 for r in rs if r[3] is not None and r[3] <= 900) / len(rs)
-    sold = [r for r in rs if r[5] > 0]
-    pnl = sum(r[5] - r[4] for r in sold)
-    out.append(dict(w=w, tokens=len(rs), buys=nb, eleos_share=nb / max(1, wbuys[w]), fast=fast, in60=in60,
-                    quick=quick, hold=(S.median(holds) / 60 if holds else None), pnl=pnl,
-                    bought=sum(r[4] for r in rs), alerts=al_w[w], alerts_e=al_we[w]))
-flag = [o for o in out if o["tokens"] >= 5 and o["fast"] >= 0.7 and o["quick"] >= 0.7]
-print("WALLETS|tracked wallets that bought Eleos tokens: %d; match the pattern (>=5 tokens, >=70%% first buys within 10 min of launch, >=70%% sold within 15 min): %d" % (len(out), len(flag)))
-print("WALLETS|flagged produced %d of %d Eleos alerts and %d of %d alerts overall" % (
-    sum(o["alerts_e"] for o in flag), al_e, sum(o["alerts"] for o in flag), al_tot))
-for o in sorted(flag, key=lambda o: -o["alerts_e"] * 1000 - o["buys"]):
-    print("FLAG|%s tok=%d buys=%d eleos_share=%.0f%% entry<=10m=%.0f%% entry<=60s=%.0f%% sold<=15m=%.0f%% hold_med=%s pnl=%+.1f bought=%.0f alerts7d=%d eleos_alerts=%d" % (
-        o["w"], o["tokens"], o["buys"], 100 * o["eleos_share"], 100 * o["fast"], 100 * o["in60"], 100 * o["quick"],
-        "%.1fm" % o["hold"] if o["hold"] is not None else "-", o["pnl"], o["bought"], o["alerts"], o["alerts_e"]))
-near = [o for o in out if o not in flag and o["tokens"] >= 3 and o["alerts_e"] >= 3]
-for o in sorted(near, key=lambda o: -o["alerts_e"])[:15]:
-    print("NEAR|%s tok=%d buys=%d eleos_share=%.0f%% entry<=10m=%.0f%% sold<=15m=%.0f%% hold_med=%s pnl=%+.1f alerts7d=%d eleos_alerts=%d" % (
-        o["w"], o["tokens"], o["buys"], 100 * o["eleos_share"], 100 * o["fast"], 100 * o["quick"],
-        "%.1fm" % o["hold"] if o["hold"] is not None else "-", o["pnl"], o["alerts"], o["alerts_e"]))
-# ---- token health: what a follower paid (tracked buys >= 3 min after launch) vs Agora now
-def agora(addr):
-    req = urllib.request.Request("https://api.agoradex.app/api/tokens/" + addr,
-                                 headers={"user-agent": "elysium-wallet-tracker probe", "accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=10) as r:
-            return json.loads(r.read())
-    except Exception:
-        return None
-def health(tokens, label, cap):
-    tokens = sorted(tokens, key=lambda t: -len(tokbuys[t]))[:cap]
-    rets, dead, small, n = [], 0, 0, 0
-    for tok in tokens:
-        j = agora(tok); time.sleep(0.15)
-        if not j:
-            continue
-        st = j.get("stats") or {}
-        px, last, mc = st.get("price"), st.get("lastTradeAt"), st.get("mcap")
-        base = str(j.get("base") or "HYPE").upper()
-        if px is None or base not in ("HYPE", "WHYPE"):
-            continue
-        n += 1
-        last = int(last) / (1000 if last and int(last) > 10**11 else 1) if last else 0
-        dead += (now - last) > 6 * 3600
-        small += float(mc or 0) < 100          # HYPE
-        fol = [p for t, p, _ in tokbuys[tok] if launch[tok] and t - launch[tok] >= 180]
-        if fol:
-            rets.append(float(px) / S.median(fol) - 1)
-    if not n:
-        print("HEALTH|%s: no data" % label); return
-    q = lambda f: 100 * sum(1 for r in rets if f(r)) / max(1, len(rets))
-    print("HEALTH|%s: %d tokens priced | no trade for 6h+: %.0f%% | mcap under 100 HYPE: %.0f%% | follower entry -> now: median %+.0f%%, <-50%%: %.0f%%, <-90%%: %.0f%%, above entry: %.0f%% (n=%d)" % (
-        label, n, 100 * dead / n, 100 * small / n, 100 * S.median(rets) if rets else 0, q(lambda r: r < -0.5), q(lambda r: r < -0.9), q(lambda r: r > 0), len(rets)))
-ele = [t for t in tokbuys if pad.get(t) == "eleos"]
-mon = [t for t in tokbuys if pad.get(t) == "montra"]
-oth = [t for t in tokbuys if pad.get(t) not in ("eleos", "montra", "")]
-print("TOKENS|bought by tracked wallets in 7 days: eleos=%d montra=%d other=%d" % (len(ele), len(mon), len(oth)))
-health(ele, "Eleos", 220)
-health(mon, "Montra", 120)
-health(oth, "other launchpads", 120)
-PY_EP
-    rm -rf /tmp/ep
+    for h in 24 72; do
+      psql_admin -At -F'|' -c "SELECT '${h}H', coalesce(p.launchpad, '(unknown)'), count(*), count(DISTINCT lower(o.payload->>'wallet')) FROM notification_outbox o LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = lower(o.payload->>'token') WHERE o.payload->>'type' = 'trade' AND o.status = 'sent' AND o.sent_at > now() - interval '$h hours' GROUP BY 2 ORDER BY 3 DESC LIMIT 8" || true
+    done
+    psql_admin -At -F'|' -c "SELECT 'W24', lower(o.payload->>'wallet'), count(*), count(*) FILTER (WHERE p.launchpad = 'eleos'), count(DISTINCT o.payload->>'token') FILTER (WHERE p.launchpad = 'eleos') FROM notification_outbox o LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = lower(o.payload->>'token') WHERE o.payload->>'type' = 'trade' AND o.status = 'sent' AND o.sent_at > now() - interval '72 hours' GROUP BY 2 HAVING count(*) FILTER (WHERE p.launchpad = 'eleos') > 0 ORDER BY 4 DESC LIMIT 40" || true
+    psql_admin -At -F'|' -c "SELECT 'OTHER', o.payload->>'type', count(*), count(*) FILTER (WHERE p.launchpad = 'eleos') FROM notification_outbox o LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = lower(o.payload->>'token') WHERE o.status = 'sent' AND o.sent_at > now() - interval '72 hours' GROUP BY 2 ORDER BY 3 DESC" || true
     ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
