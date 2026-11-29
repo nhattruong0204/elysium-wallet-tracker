@@ -699,57 +699,41 @@ PY
     tracker_alive
     ;;
   wallet-probe)
-    # Read-only: wallets whose buys land within minutes of a token's launch (launch sprayers).
+    # Read-only: current alert sources, the same-second wallet group, launch flippers.
     need_docker
-    psql_admin <<'SQL_Q' 2>&1 | cut -c1-330 || true
+    psql_admin <<'SQL_Q' 2>&1 | cut -c1-300 || true
 \pset format unaligned
 \pset fieldsep '|'
 \pset tuples_only on
 SET statement_timeout = '120s';
-SELECT 'TARGET', wallet, count(*) FROM trades WHERE chain_id = 99901 AND wallet LIKE '0x4a9c%79ae' GROUP BY wallet;
-WITH b AS (
-  SELECT t.wallet, t.token, t.block_time, t.hype_wei, p.launched_at, p.launchpad
-    FROM trades t LEFT JOIN token_profiles p ON p.chain_id = t.chain_id AND p.address = t.token
-   WHERE t.chain_id = 99901 AND t.kind = 'BUY' AND t.confidence = 'high'
-     AND t.block_time > now() - interval '7 days'),
-w AS (
-  SELECT wallet, count(*) AS buys, count(DISTINCT token) AS toks,
-         count(*) FILTER (WHERE launched_at IS NOT NULL AND block_time >= launched_at
-                          AND block_time - launched_at < interval '5 minutes') AS launch_buys,
-         count(*) FILTER (WHERE launchpad = 'eleos') AS eleos_buys,
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY hype_wei / 1e18) AS med_hype,
-         max(block_time) AS last_buy
-    FROM b GROUP BY wallet HAVING count(*) >= 6),
-r AS (
-  SELECT r.wallet, sum(r.pnl_wei) / 1e18 AS pnl30, count(*) AS closes, count(*) FILTER (WHERE r.pnl_wei > 0) AS wins
-    FROM realized_pnl r JOIN trades t ON t.id = r.trade_id
-   WHERE r.chain_id = 99901 AND r.status = 'measured' AND t.block_time > now() - interval '30 days'
-   GROUP BY r.wallet),
-fl AS (
-  SELECT x.wallet, percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM x.fs - x.fb) / 60) AS med_hold_min,
-         count(*) FILTER (WHERE x.fs IS NULL) AS never_sold, count(*) AS positions
-    FROM (SELECT b2.wallet, b2.token, min(b2.block_time) AS fb,
-                 (SELECT min(s.block_time) FROM trades s WHERE s.chain_id = 99901 AND s.wallet = b2.wallet
-                    AND s.token = b2.token AND s.kind = 'SELL' AND s.block_time > min(b2.block_time)) AS fs
-            FROM b b2 GROUP BY b2.wallet, b2.token) x
-   GROUP BY x.wallet),
-lb AS (
-  SELECT e.address, e.rank FROM leaderboard_snapshot_entries e
-   WHERE e.snapshot_id = (SELECT id FROM leaderboard_snapshots WHERE status IN ('ok', 'imported') ORDER BY captured_at DESC LIMIT 1)),
-al AS (
-  SELECT lower(payload->>'wallet') AS wallet, count(*) AS alerts
-    FROM notification_outbox WHERE created_at > now() - interval '7 days' AND payload->>'type' = 'trade'
-   GROUP BY 1)
-SELECT 'SPRAY', w.wallet, w.buys, w.toks, round(100.0 * w.launch_buys / w.buys) AS pct_launch5m,
-       round(100.0 * w.eleos_buys / w.buys) AS pct_eleos, round(w.med_hype::numeric, 1) AS med_hype,
-       coalesce(round(r.pnl30::numeric, 1), 0) AS pnl30, coalesce(r.wins, 0) || '/' || coalesce(r.closes, 0) AS wins,
-       coalesce(round(fl.med_hold_min::numeric, 1)::text, '-') AS med_hold_min, fl.never_sold || '/' || fl.positions AS unsold,
-       coalesce(lb.rank::text, '-') AS agora_rank, coalesce(al.alerts, 0) AS alerts7d, w.last_buy
-  FROM w LEFT JOIN r USING (wallet) LEFT JOIN fl USING (wallet) LEFT JOIN lb ON lb.address = w.wallet
-  LEFT JOIN al ON al.wallet = w.wallet
- WHERE w.launch_buys >= 0.5 * w.buys
- ORDER BY w.launch_buys DESC LIMIT 40;
-SELECT 'ALERTS7D', count(*) FROM notification_outbox WHERE created_at > now() - interval '7 days' AND payload->>'type' = 'trade';
+-- who produces trade alerts now (24 h)
+SELECT 'NOW24H', lower(payload->>'wallet'), count(*), count(DISTINCT payload->>'token'),
+       string_agg(DISTINCT coalesce(p.launchpad, '?'), ',')
+  FROM notification_outbox o LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = o.payload->>'token'
+ WHERE o.created_at > now() - interval '24 hours' AND o.payload->>'type' = 'trade'
+ GROUP BY 2 ORDER BY 3 DESC LIMIT 15;
+SELECT 'TOTAL24H', count(*) FROM notification_outbox WHERE created_at > now() - interval '24 hours' AND payload->>'type' = 'trade';
+-- the same-second group: shared tokens and same-block buys
+WITH g(w) AS (VALUES ('0x8f8952ce273546d8db48586e20aa884adcb95945'), ('0xd8ba9e5886b7000bace2c9dbdd0be98ac77d4a28'),
+                     ('0x8bfee4f379d78955c5a42e9335af361a7e9101e3'), ('0xdd88b3e5c8000c19514b8c30a8adf83223d784ab'),
+                     ('0xb0dc4980d62543f761554427debd832919b9f7a7')),
+b AS (SELECT t.wallet, t.token, t.block_number FROM trades t JOIN g ON g.w = t.wallet
+       WHERE t.chain_id = 99901 AND t.kind = 'BUY' AND t.block_time > now() - interval '7 days')
+SELECT 'GROUP', count(DISTINCT token) AS tokens,
+       count(DISTINCT token) FILTER (WHERE token IN (SELECT token FROM b GROUP BY token HAVING count(DISTINCT wallet) >= 3)) AS shared3,
+       (SELECT count(*) FROM (SELECT token, block_number FROM b GROUP BY 1, 2 HAVING count(DISTINCT wallet) >= 3) z) AS same_block_3plus,
+       (SELECT string_agg(DISTINCT coalesce(p.launchpad, '?'), ',') FROM b JOIN token_profiles p ON p.chain_id = 99901 AND p.address = b.token)
+  FROM b;
+-- launch flippers: their tokens' launchpad and their followable record
+SELECT 'FLIP', t.wallet, count(*) FILTER (WHERE t.kind = 'BUY'), count(DISTINCT t.token),
+       string_agg(DISTINCT coalesce(p.launchpad, '?'), ','),
+       (SELECT count(*) FROM notification_outbox o WHERE o.created_at > now() - interval '24 hours'
+          AND o.payload->>'type' = 'trade' AND lower(o.payload->>'wallet') = t.wallet)
+  FROM trades t LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = t.token
+ WHERE t.chain_id = 99901 AND t.block_time > now() - interval '24 hours'
+   AND t.wallet IN ('0x4a9c6c5c5b5a4847de4e87375b232c9def3779ae', '0x0641315fda9935624bbb014a38b7a30e6b1e6e46',
+                    '0x88e79da7b98e7eb4b7917a5bfcc14fe399ba813c', '0xd088ff7efd364bc31f3e2e38065ad7649c609a8d')
+ GROUP BY t.wallet;
 SQL_Q
     ;;
   ui-smoke)
