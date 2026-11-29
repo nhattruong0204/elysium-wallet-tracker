@@ -704,16 +704,11 @@ PY
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_YUTORI'
-"""Read-only research probe: Yutori (0x5ebd8efb...) and the Elysium tokens that passed $100K+.
-
-Sources: production DB (read-only transactions), Agora / Montra public APIs, Elyscan explorer
-API (if it answers), chain JSON-RPC (logs, transactions, eth_call). Prints prefixed lines only.
-No keys, no signing, no writes."""
+"""Read-only research probe 2: Yutori launch-bundle tree and the 30-day runner study (SQL-side
+aggregation; the tracker container has 256 MB). No keys, no signing, no writes."""
 import collections
-import json
 import os
 import statistics as st
-import sys
 import time
 from datetime import datetime, timezone
 
@@ -728,14 +723,16 @@ T = "0x5ebd8efb0ff0387702365ec0baccda20621f54eb"
 CHAIN = 99901
 ZERO = "0x" + "0" * 40
 TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+LAUNCH_BLOCK = 11845082
+CREATOR = "0x05f13441f87aad4e386f0c9aa08ae8067122fc0a"
+FEE_RECIPIENT = "0xc962f8253a367cf78082b41f813677c2b15e3d50"
 T0 = time.time()
 cfg = load_config("/config/config.yaml")
 eng = sa.create_engine(resolve_database_url(),
                        connect_args={"options": "-c default_transaction_read_only=on"})
 rpc = RpcClient(cfg.chain.rpc_urls, timeout=20, max_retries=3)
 http = requests.Session()
-http.headers.update({"user-agent": "elysium-wallet-tracker research probe",
-                     "accept": "application/json"})
+http.headers.update({"user-agent": "elysium-wallet-tracker research probe", "accept": "application/json"})
 MUTED = set(os.environ.get("TRACKING_MUTED_WALLETS", "").split())
 BLOCKED = set(os.environ.get("TRACKING_BLOCKED_WALLETS", "").split())
 
@@ -744,387 +741,282 @@ def out(tag, *a):
     print(f"{tag}|" + " ".join(str(x) for x in a), flush=True)
 
 
-def getj(url, **kw):
-    try:
-        r = http.get(url, timeout=15, **kw)
-        try:
-            return r.status_code, r.json()
-        except ValueError:
-            return r.status_code, r.text[:200]
-    except Exception as e:  # noqa: BLE001
-        return None, f"{type(e).__name__}: {e}"[:200]
-
-
-def flat(j, prefix="", depth=0, acc=None):
-    acc = [] if acc is None else acc
-    if isinstance(j, dict):
-        for k, v in j.items():
-            flat(v, f"{prefix}{k}.", depth + 1, acc)
-    elif isinstance(j, list):
-        acc.append(f"{prefix[:-1]}=[{len(j)} items]")
-        if j and depth < 3 and not isinstance(j[0], (dict, list)):
-            acc.append(f"{prefix[:-1]}[0..3]={j[:3]}")
-        elif j and depth < 2 and isinstance(j[0], dict):
-            flat(j[0], f"{prefix}0.", depth + 1, acc)
-    else:
-        s = str(j)
-        acc.append(f"{prefix[:-1]}={s[:160]}")
-    return acc
-
-
 def q(sql, **p):
     with eng.connect() as c:
         return [dict(r) for r in c.execute(sa.text(sql), p).mappings()]
-
-
-def short(a):
-    return a[:10] if a else a
 
 
 def ts(x):
     return datetime.fromtimestamp(x, timezone.utc).strftime("%m-%d %H:%M:%S") if x else "-"
 
 
-# ---------------------------------------------------------------- 1. public APIs
-code, ag = getj(f"https://api.agoradex.app/api/tokens/{T}?range=24h")
-out("AGORA", code)
-if isinstance(ag, dict):
-    cand = ag.get("candles") or []
-    ag2 = {k: v for k, v in ag.items() if k != "candles"}
-    for line in flat(ag2):
-        out("AG", line)
-    if cand:
-        out("AGC", f"candles={len(cand)} first={cand[0]} last={cand[-1]}")
-code, mo = getj(f"https://api.montramarkets.xyz/api/tokens/{T}")
-out("MONTRA", code)
-if isinstance(mo, dict):
-    for line in flat(mo)[:140]:
-        out("MO", line)
-for path in (f"/api/v2/tokens/{T}", f"/api/v2/tokens/{T}/counters", f"/api/v2/addresses/{T}",
-             f"/api?module=contract&action=getcontractcreation&contractaddresses={T}"):
-    code, ex = getj("https://elyscan.live" + path)
-    out("SCAN", path, code)
-    for line in (flat(ex)[:40] if isinstance(ex, (dict, list)) else [str(ex)[:160]]):
-        out("SC", line)
-EXPLORER = None
-code, hj = getj(f"https://elyscan.live/api/v2/tokens/{T}/holders")
-if code == 200 and isinstance(hj, dict) and "items" in hj:
-    EXPLORER = "blockscout"
-    for h in hj["items"][:20]:
-        a = (h.get("address") or {})
-        out("HOLDER", a.get("hash"), h.get("value"), "contract" if a.get("is_contract") else "",
-            (a.get("name") or "")[:30])
-
-# ---------------------------------------------------------------- 2. our database
-prof = q("SELECT address, symbol, name, launchpad, version, launched_at, source, first_seen_at "
-         "FROM token_profiles WHERE chain_id = :c AND address = :t", c=CHAIN, t=T)
-out("PROFILE", json.dumps(prof, default=str))
-rate = q("SELECT hype_usd::float AS u, observed_at FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1")
-HUSD = rate[0]["u"] if rate else None
-out("HYPEUSD", HUSD, rate[0]["observed_at"] if rate else "")
-snaps = q("SELECT extract(epoch FROM captured_at)::bigint AS t, price_hype::float AS p, "
-          "mcap_hype::float AS m, vol_1h_hype::float AS v1, trades_24h AS tr, buys_24h AS b "
-          "FROM token_market_snapshots WHERE chain_id = :c AND token = :t ORDER BY captured_at",
-          c=CHAIN, t=T)
-out("SNAPS", len(snaps))
-if snaps:
-    peak = max(snaps, key=lambda r: r["m"] or 0)
-    out("SNAPPEAK", ts(peak["t"]), f"mcap {peak['m']:.0f} HYPE", f"(${peak['m'] * (HUSD or 0):,.0f} at today's rate)")
-    last_h = None
-    for r in snaps:
-        h = r["t"] // 3600
-        if h != last_h:
-            last_h = h
-            out("SNAP", ts(r["t"]), f"mcap={r['m'] or 0:.0f}H", f"px={r['p']}", f"vol1h={r['v1']}", f"tr24={r['tr']}", f"b24={r['b']}")
-rank = {r["address"]: r["rank"] for r in q(
-    "SELECT e.address, e.rank FROM leaderboard_snapshot_entries e WHERE e.snapshot_id = "
-    "(SELECT max(id) FROM leaderboard_snapshots WHERE chain_id = :c AND complete)", c=CHAIN)}
-legs = q("SELECT wallet, kind, extract(epoch FROM block_time)::bigint AS t, block_number AS b, "
-         "coalesce(hype_wei, 0)::float / 1e18 AS h, qty::float AS qty, tx_hash FROM trades "
-         "WHERE chain_id = :c AND token = :t ORDER BY block_number, id", c=CHAIN, t=T)
-out("TRACKED_LEGS", len(legs))
-launch_ts = None
-if prof and prof[0].get("launched_at"):
-    launch_ts = prof[0]["launched_at"].timestamp()
-for key in ("createdAt", "launchedAt"):
-    for src in (ag if isinstance(ag, dict) else {}, mo if isinstance(mo, dict) else {}):
-        v = src.get(key)
-        if not launch_ts and isinstance(v, (int, float)) and v > 0:
-            launch_ts = v / 1000 if v > 1e11 else v
-out("LAUNCH_TS", launch_ts, ts(launch_ts))
-for r in legs[:150]:
-    w = r["wallet"]
-    tag = "muted" if w in MUTED else "blocked" if w in BLOCKED else ""
-    age = (r["t"] - launch_ts) / 60 if launch_ts and r["t"] else None
-    out("LEG", ts(r["t"]), f"+{age:.1f}m" if age is not None else "", r["kind"], w, f"rank={rank.get(w)}", tag,
-        f"{r['h']:.2f}H", r["tx_hash"][:12])
-per = collections.defaultdict(lambda: {"in": 0.0, "out": 0.0, "first": None, "n": 0})
-for r in legs:
-    d = per[r["wallet"]]
-    d["n"] += 1
-    d["first"] = d["first"] or r["t"]
-    if r["kind"] == "BUY":
-        d["in"] += r["h"]
-    elif r["kind"] == "SELL":
-        d["out"] += r["h"]
-for w, d in sorted(per.items(), key=lambda kv: kv[1]["first"] or 0):
-    out("TW", w, f"rank={rank.get(w)}", "muted" if w in MUTED else "", f"first={ts(d['first'])}",
-        f"in={d['in']:.1f}H out={d['out']:.1f}H legs={d['n']}")
-pos = q("SELECT wallet, qty::float AS qty, cost_wei::float / 1e18 AS cost FROM wallet_positions "
-        "WHERE chain_id = :c AND token = :t AND qty > 0 ORDER BY qty DESC", c=CHAIN, t=T)
-for p in pos[:20]:
-    out("TPOS", p["wallet"], f"qty={p['qty']:.3e}", f"cost={p['cost']}")
-alerts = q("SELECT extract(epoch FROM created_at)::bigint AS t, status, payload->>'type' AS ty, "
-           "payload->>'kind' AS k, lower(payload->>'wallet') AS w, last_error FROM notification_outbox "
-           "WHERE lower(payload->>'token') = :t ORDER BY created_at", t=T)
-out("ALERTS", len(alerts))
-for a in alerts[:60]:
-    out("AL", ts(a["t"]), a["status"], a["ty"], a["k"], a["w"], (a["last_error"] or "")[:40])
-
-# ---------------------------------------------------------------- 3. chain
-head = int(rpc.call("eth_blockNumber", []), 16)
-
-
-def btime(n):
-    return int(rpc.call("eth_getBlockByNumber", [hex(n), False])["timestamp"], 16)
-
-
-def block_at(t):
-    lo, hi = 1, head
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if btime(mid) < t:
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo
-
-
-def call(data, to=T):
+def code_kind(a):
     try:
-        return rpc.call("eth_call", [{"to": to, "data": data}, "latest"])
-    except Exception as e:  # noqa: BLE001
-        return f"err {e}"[:80]
+        c = rpc.call("eth_getCode", [a, "latest"])
+    except Exception:  # noqa: BLE001
+        return "?"
+    if c in ("0x", "0x0", None):
+        return "EOA"
+    if c.startswith("0xef0100"):
+        return "EOA+7702->" + "0x" + c[8:48]
+    return f"contract({(len(c) - 2) // 2}B)"
 
 
-supply_hex, dec_hex, owner_hex = call("0x18160ddd"), call("0x313ce567"), call("0x8da5cb5b")
-DEC = int(dec_hex, 16) if isinstance(dec_hex, str) and dec_hex.startswith("0x") and len(dec_hex) > 2 else 18
-SUPPLY = int(supply_hex, 16) / 10 ** DEC if isinstance(supply_hex, str) and supply_hex.startswith("0x") else None
-out("TOKEN", f"supply={SUPPLY}", f"decimals={DEC}", f"owner()={owner_hex}")
-logs = []
-if launch_ts:
-    b0 = max(1, block_at(launch_ts - 120))
-    out("BLOCKS", f"launch~{b0}", f"head={head}", f"span={head - b0}")
-    span, b = 10000, b0
-    while b <= head:
-        e = min(head, b + span - 1)
-        try:
-            got = rpc.call("eth_getLogs", [{"address": T, "topics": [TRANSFER],
-                                            "fromBlock": hex(b), "toBlock": hex(e)}])
-        except Exception as ex:  # noqa: BLE001
-            if span > 1000:
-                span = 1000
-                continue
-            out("LOGERR", b, e, str(ex)[:100])
-            b = e + 1
+# ---------------------------------------------------------------- A. launch bundle tree
+head = int(rpc.call("eth_blockNumber", []), 16)
+end = LAUNCH_BLOCK + 4 * 28_500                     # ~4 h at ~7.9 blocks/s
+logs, b, span = [], LAUNCH_BLOCK, 10000
+while b <= end:
+    e = min(end, b + span - 1)
+    try:
+        logs += rpc.call("eth_getLogs", [{"address": T, "topics": [TRANSFER], "fromBlock": hex(b), "toBlock": hex(e)}])
+    except Exception as ex:  # noqa: BLE001
+        if span > 1000:
+            span = 1000
             continue
-        logs += got
-        b = e + 1
-    out("LOGS", len(logs), f"in {time.time() - T0:.0f}s")
+        out("LOGERR", b, str(ex)[:80])
+    b = e + 1
 tr = []
 for lg in logs:
     if len(lg["topics"]) < 3:
         continue
-    tr.append({"b": int(lg["blockNumber"], 16), "i": int(lg["logIndex"], 16), "tx": lg["transactionHash"],
-               "f": "0x" + lg["topics"][1][-40:], "to": "0x" + lg["topics"][2][-40:],
-               "v": int(lg["data"], 16) / 10 ** DEC if lg["data"] not in ("0x", "") else 0.0})
-tr.sort(key=lambda x: (x["b"], x["i"]))
-creator = factory = None
-if tr:
-    first = tr[0]
-    txn = rpc.call("eth_getTransactionByHash", [first["tx"]])
-    creator, factory = txn.get("from"), txn.get("to")
-    cb = first["b"]
-    ctime = btime(cb)
-    out("CREATION", f"block={cb}", f"time={ts(ctime)}", f"tx={first['tx']}", f"creator={creator}",
-        f"to(factory)={factory}", f"value={int(txn.get('value', '0x0'), 16) / 1e18:.3f}H")
-    mints = [x for x in tr if x["f"] == ZERO]
-    for m in mints[:5]:
-        out("MINT", f"to={m['to']}", f"{m['v']:.4g}", f"({100 * m['v'] / SUPPLY:.1f}% supply)" if SUPPLY else "")
-    # who sends tokens out the most in the first 2 hours: the pool / curve
-    senders = collections.Counter(x["f"] for x in tr if x["b"] < cb + 7200 and x["f"] != ZERO)
-    out("SENDERS", senders.most_common(6))
-    pools = {a for a, n in senders.most_common(3) if n >= 20}
-    # balances
-    bal = collections.defaultdict(float)
-    for x in tr:
-        bal[x["f"]] -= x["v"]
-        bal[x["to"]] += x["v"]
-    top = sorted(((a, v) for a, v in bal.items() if a != ZERO and v > 0), key=lambda kv: -kv[1])[:20]
-    holders = sum(1 for a, v in bal.items() if a != ZERO and v > 1e-9)
-    out("HOLDERS_RECON", holders, "top10 share", f"{100 * sum(v for _, v in top[:10]) / SUPPLY:.1f}%" if SUPPLY else "")
-    for a, v in top:
-        tag = "pool" if a in pools else "creator" if a == creator else "muted" if a in MUTED else ""
-        out("TOP", a, f"{100 * v / SUPPLY:.2f}%" if SUPPLY else v, tag, f"rank={rank.get(a)}")
-    # buyers: tokens received from a pool
-    buys = collections.OrderedDict()
-    for x in tr:
-        if x["f"] in pools and x["to"] not in pools:
-            d = buys.setdefault(x["to"], {"b": x["b"], "tx": x["tx"], "tok": 0.0, "n": 0, "sold": 0.0})
-            d["tok"] += x["v"]
-            d["n"] += 1
-        if x["to"] in pools and x["f"] in buys:
-            buys[x["f"]]["sold"] += x["v"]
-    out("BUYERS", len(buys), "distinct wallets that received from the pool")
-    for minutes in (1, 5, 15, 60, 360):
-        n = sum(1 for d in buys.values() if d["b"] <= cb + minutes * 60)
-        out("BUYERS_BY", f"{minutes}m", n)
-    blk = collections.Counter(d["b"] for d in buys.values() if d["b"] <= cb + 5)
-    out("SAMEBLOCK", sorted(blk.items())[:10])
-    early = list(buys.items())[:45]
-    for a, d in early:
-        txb = rpc.call("eth_getTransactionByHash", [d["tx"]])
-        val = int(txb.get("value", "0x0"), 16) / 1e18
-        d["hype"] = val
-        d["sender"] = txb.get("from")
-        d["via"] = txb.get("to")
-        out("EARLY", a, f"+{d['b'] - cb}blk", f"tok={100 * d['tok'] / SUPPLY:.2f}%" if SUPPLY else d["tok"],
-            f"sold={100 * d['sold'] / max(d['tok'], 1e-18):.0f}%", f"value={val:.2f}H",
-            f"txfrom={'self' if d['sender'] == a else d['sender']}", f"via={short(d['via'])}",
-            f"now={100 * max(bal[a], 0) / SUPPLY:.2f}%" if SUPPLY else "", f"rank={rank.get(a)}",
-            "muted" if a in MUTED else "blocked" if a in BLOCKED else "", "TRACKED" if a in per else "")
-    # funding of the creator and the 15 earliest buyers (explorer, if it is Blockscout)
-    if EXPLORER == "blockscout":
-        for a in [creator] + [a for a, _ in early[:15]]:
-            code, j = getj(f"https://elyscan.live/api/v2/addresses/{a}/transactions?filter=to")
-            items = (j or {}).get("items") if isinstance(j, dict) else None
-            if not items:
-                out("FUND", a, code, "no data")
-                continue
-            items = sorted(items, key=lambda t: t.get("block_number") or t.get("block") or 0)[:3]
-            out("FUND", a, "; ".join(f"{(t.get('from') or {}).get('hash')} {int(t.get('value') or 0) / 1e18:.2f}H "
-                                     f"{(t.get('timestamp') or '')[:16]}" for t in items))
-            time.sleep(0.2)
-        code, j = getj(f"https://elyscan.live/api/v2/addresses/{creator}/transactions")
-        items = (j or {}).get("items") if isinstance(j, dict) else []
-        out("CREATOR_TXS", len(items or []))
-        for t in (items or [])[:25]:
-            out("CTX", (t.get("timestamp") or "")[:16], (t.get("method") or "")[:24],
-                (t.get("to") or {}).get("hash") if t.get("to") else "create",
-                f"{int(t.get('value') or 0) / 1e18:.2f}H", (t.get("created_contract") or {}).get("hash") or "")
-    # creator's other launches through the same factory, from logs of the factory's tokens is
-    # out of reach without an indexer; tracked-wallet view instead:
-    if creator:
-        cl = q("SELECT t.token, p.symbol, p.launchpad, extract(epoch FROM t.block_time)::bigint AS t "
-               "FROM trades t LEFT JOIN token_profiles p ON p.chain_id = t.chain_id AND p.address = t.token "
-               "WHERE t.chain_id = :c AND t.wallet = :w ORDER BY t.block_time LIMIT 40", c=CHAIN, w=creator.lower())
-        out("CREATOR_TRACKED_TRADES", len(cl), "(creator is a tracked wallet)" if cl else "(creator not tracked)")
-        for r in cl[:15]:
-            out("CT", ts(r["t"]), r["token"], r["symbol"], r["launchpad"])
-out("PART3_DONE", f"{time.time() - T0:.0f}s")
+    tr.append((int(lg["blockNumber"], 16), int(lg["logIndex"], 16), lg["transactionHash"],
+               "0x" + lg["topics"][1][-40:], "0x" + lg["topics"][2][-40:], int(lg["data"], 16) / 1e18))
+tr.sort()
+out("LOGS4H", len(tr), f"blocks {LAUNCH_BLOCK}-{end}")
+bt_cache = {}
 
-# ---------------------------------------------------------------- 4. runners vs the rest
-rows = q("""
+
+def btime(n):
+    if n not in bt_cache:
+        bt_cache[n] = int(rpc.call("eth_getBlockByNumber", [hex(n), False])["timestamp"], 16)
+    return bt_cache[n]
+
+
+# block -> time by interpolation from a few anchors
+anchors = [LAUNCH_BLOCK + i * 14_250 for i in range(0, 9)]
+ats = [(a, btime(a)) for a in anchors]
+
+
+def time_of(blk):
+    for (a1, t1), (a2, t2) in zip(ats, ats[1:]):
+        if a1 <= blk <= a2:
+            return t1 + (t2 - t1) * (blk - a1) / (a2 - a1)
+    return ats[-1][1]
+
+
+for addr in (CREATOR, FEE_RECIPIENT, "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1", "0x836b336fca26913176efc45a5a6e5e72cd7bd13b",
+             "0x871751aa324b9a148961302a4c1316084862c0b7", "0xc39f7e7ea5f6b65a384e76cc6225f9b5a872fbc5",
+             "0x6b1216a40b65c83e9c9e18a562c446697b8cf8ec", "0xfa7e0e2781d69db75cd49260e9b582464448bb9f",
+             "0x17d104bb5dd6901192dc68cef4f17c0e1768963d", "0xb1000000096bd2f8ca9b6883182eccaf31e7c3fd"):
+    out("CODE", addr, code_kind(addr))
+# what the launch tx did, leg by leg
+for x in tr:
+    if x[2] == "0x0b6bcc14ed6dea863afa3aa1dba425984d8754cc10a880258078039cd036b464":
+        out("LAUNCHTX", f"li={x[1]}", f"{x[3][:10]}->{x[4]}", f"{x[5] / 1e7:.2f}% supply")
+# The pool side: addresses that both send to many and receive from many (PoolManager / routers)
+send_n = collections.Counter(x[3] for x in tr)
+recv_n = collections.Counter(x[4] for x in tr)
+pools = {a for a, n in send_n.most_common(8) if n >= 50 and recv_n[a] >= 50}
+out("POOLSIDE", sorted(pools), [(a[:10], send_n[a], recv_n[a]) for a in pools])
+# tree: start from the launch-tx recipients; add any wallet that got tokens from a tree wallet
+# directly (not via the pool side), or in a transaction the tree wallet itself sent
+launch_rcpt = {x[4] for x in tr if x[0] == LAUNCH_BLOCK and x[4] not in pools and x[4] != ZERO}
+tree = set(launch_rcpt) | {CREATOR}
+txfrom = {}
+
+
+def sender(txh):
+    if txh not in txfrom:
+        txfrom[txh] = (rpc.call("eth_getTransactionByHash", [txh]) or {}).get("from", "").lower()
+    return txfrom[txh]
+
+
+changed = True
+while changed:
+    changed = False
+    for x in tr:
+        f, t = x[3], x[4]
+        if t in tree or t in pools or t == ZERO:
+            continue
+        if f in tree or (f in pools and x[0] <= LAUNCH_BLOCK + 2000 and sender(x[2]) in tree):
+            tree.add(t)
+            changed = True
+out("TREE", len(tree), "wallets in the launch bundle tree")
+got = collections.defaultdict(float)
+sold = collections.defaultdict(float)
+sold_at = collections.defaultdict(list)
+for x in tr:
+    if x[4] in tree:
+        got[x[4]] += x[5]
+    if x[3] in tree and x[4] in pools:
+        sold[x[3]] += x[5]
+        sold_at[x[3]].append((x[0], x[5]))
+total_sold = sum(sold.values())
+out("TREE_SOLD", f"{total_sold / 1e7:.2f}% of supply sold into the pool side within 4 h")
+# price at sale: nearest stored snapshot price (HYPE per token)
+snaps = q("SELECT extract(epoch FROM captured_at)::float AS t, price_hype::float AS p FROM token_market_snapshots "
+          "WHERE chain_id = :c AND token = :t AND captured_at < to_timestamp(:e) ORDER BY captured_at", c=CHAIN, t=T,
+          e=time_of(end) + 3600)
+hype_est = 0.0
+by_hour = collections.defaultdict(float)
+for w, lst in sold_at.items():
+    for blk, amt in lst:
+        tt = time_of(blk)
+        near = min(snaps, key=lambda s: abs(s["t"] - tt)) if snaps else None
+        if near:
+            hype_est += amt * near["p"]
+        by_hour[int((tt - time_of(LAUNCH_BLOCK)) // 1800) * 30] += amt
+out("TREE_HYPE_EST", f"~{hype_est:.0f} HYPE at the nearest snapshot price (upper bound; ignores price impact)")
+out("TREE_SELL_TIMING", [(f"+{k}m", f"{v / 1e7:.2f}%") for k, v in sorted(by_hour.items())])
+out("FIRST_SNAPSHOT", ts(snaps[0]["t"]) if snaps else "-", snaps[0]["p"] if snaps else "")
+for w in sorted(tree, key=lambda a: -got[a])[:30]:
+    first = next((x[0] for x in tr if x[4] == w), None)
+    out("TW", w, f"got={got[w] / 1e7:.2f}%", f"sold={sold[w] / 1e7:.2f}%", f"first=+{(first or 0) - LAUNCH_BLOCK}blk",
+        "muted" if w in MUTED else "blocked" if w in BLOCKED else "")
+# are today's top holders connected to the tree (received YTR straight from a tree wallet)?
+bal = collections.defaultdict(float)
+for x in tr:
+    bal[x[3]] -= x[5]
+    bal[x[4]] += x[5]
+direct = collections.defaultdict(float)
+for x in tr:
+    if x[3] in tree and x[4] not in tree and x[4] not in pools and x[4] != ZERO:
+        direct[x[4]] += x[5]
+out("DIRECT_FROM_TREE", len(direct), "non-tree wallets got YTR straight from a tree wallet in 4 h",
+    [(a[:10], f"{v / 1e7:.2f}%") for a, v in sorted(direct.items(), key=lambda kv: -kv[1])[:10]])
+out("FEE_RECIPIENT_IN_TREE", FEE_RECIPIENT in tree, f"got={got.get(FEE_RECIPIENT, 0) / 1e7:.3f}%")
+# who sends the periodic small transfers to 0x91db3c43 (tracked; 33 TRANSFER_INs)?
+for w in ("0x91db3c4396966e0d768689cf75f31d60e0422101", "0x246730c82b24ebe75c285c84b734e7415a0c8d7e"):
+    rows = q("SELECT tx_hash FROM trades WHERE chain_id = :c AND token = :t AND wallet = :w ORDER BY block_number LIMIT 3",
+             c=CHAIN, t=T, w=w)
+    for r in rows[:2]:
+        txn = rpc.call("eth_getTransactionByHash", [r["tx_hash"]]) or {}
+        out("PERIODIC", w[:10], r["tx_hash"][:12], "from", txn.get("from"), "to", txn.get("to"),
+            f"value={int(txn.get('value', '0x0'), 16) / 1e18:.3f}", "input", (txn.get("input") or "")[:10])
+out("PART_A_DONE", f"{time.time() - T0:.0f}s")
+
+# ---------------------------------------------------------------- B. runner study (SQL-side)
+HUSD = q("SELECT hype_usd::float AS u FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1")[0]["u"]
+study = q("""
 WITH r AS (SELECT date_trunc('hour', observed_at) AS h, avg(hype_usd)::float AS u FROM hype_usd_rates
            WHERE observed_at > now() - interval '32 days' GROUP BY 1),
-s AS (SELECT s.token, extract(epoch FROM s.captured_at)::bigint AS t, s.price_hype::float AS p,
-             s.mcap_hype::float * coalesce(r.u, :hu) AS usd
+s AS (SELECT s.token, s.captured_at AS t, s.price_hype::float AS p, s.mcap_hype::float * coalesce(r.u, :hu) AS usd
       FROM token_market_snapshots s LEFT JOIN r ON r.h = date_trunc('hour', s.captured_at)
-      WHERE s.chain_id = :c AND s.captured_at > now() - interval '30 days' AND s.mcap_hype > 0
-        AND s.price_hype > 0)
-SELECT token, t, p, usd FROM s ORDER BY token, t""", c=CHAIN, hu=HUSD or 0)
-series = collections.defaultdict(list)
-for r in rows:
-    series[r["token"]].append((r["t"], r["p"], r["usd"]))
-out("COHORT_TOKENS_WITH_SNAPSHOTS", len(series))
-profs = {r["address"]: r for r in q("SELECT address, symbol, launchpad, extract(epoch FROM launched_at)::bigint AS l "
-                                     "FROM token_profiles WHERE chain_id = :c", c=CHAIN)}
-allbuys = collections.defaultdict(list)
-for r in q("SELECT token, wallet, extract(epoch FROM block_time)::bigint AS t, coalesce(hype_wei,0)::float/1e18 AS h "
-           "FROM trades WHERE chain_id = :c AND kind = 'BUY' AND block_time > now() - interval '31 days'", c=CHAIN):
-    allbuys[r["token"]].append((r["t"], r["wallet"], r["h"]))
-study = []
-for tok, ser in series.items():
-    hit50 = next((x for x in ser if x[2] >= 50_000), None)
-    if not hit50:
-        continue
-    t50, p50 = hit50[0], hit50[1]
-    pr = profs.get(tok, {})
-    launch = pr.get("l") or ser[0][0]
-    after = [x for x in ser if x[0] >= t50]
-    peak = max(after, key=lambda x: x[2])
-    later24 = next((x for x in after if x[0] >= t50 + 86400), None)
-    cross = {th: next((x[0] for x in ser if x[2] >= th), None) for th in (100_000, 250_000, 500_000, 1_000_000)}
-    b4 = [b for b in allbuys.get(tok, []) if b[0] <= t50]
-    indep = {w for t_, w, h in b4 if w not in MUTED and w not in BLOCKED and t_ - launch > 60}
-    snip = {w for t_, w, h in b4 if t_ - launch <= 60}
-    study.append(dict(tok=tok, sym=(pr.get("symbol") or "")[:14], pad=pr.get("launchpad") or "?", launch=launch,
-                      t50=t50, age50=(t50 - launch) / 60, peak_usd=peak[2], peak_x=peak[1] / p50,
-                      x24=(later24[1] / p50) if later24 else None, last_usd=ser[-1][2], cross=cross,
-                      n_indep=len(indep), n_snip=len(snip), hype_indep=sum(h for t_, w, h in b4 if w in indep),
-                      wallets_early=indep))
-out("STUDY", len(study), "tokens reached $50K in 30 days")
-# socials and fees for the study set
-for s_ in study:
-    code, j = getj(f"https://api.agoradex.app/api/tokens/{s_['tok']}")
-    links = (j or {}).get("links") if isinstance(j, dict) else None
-    links = links or {}
-    s_["x"] = bool(links.get("x") or links.get("twitter"))
-    s_["tg"] = bool(links.get("telegram"))
-    s_["web"] = bool(links.get("website"))
-    s_["desc"] = bool((j or {}).get("description")) if isinstance(j, dict) else False
-    time.sleep(0.12)
+      WHERE s.chain_id = :c AND s.captured_at > now() - interval '30 days' AND s.mcap_hype > 0 AND s.price_hype > 0),
+k AS (SELECT token, min(t) FILTER (WHERE usd >= 50000) AS t50 FROM s GROUP BY token HAVING max(usd) >= 50000),
+j AS (SELECT s.*, k.t50 FROM s JOIN k USING (token))
+SELECT j.token, extract(epoch FROM j.t50)::bigint AS t50,
+       (array_agg(j.p ORDER BY j.t) FILTER (WHERE j.t >= j.t50))[1] AS p50,
+       max(j.p) FILTER (WHERE j.t >= j.t50) AS pmax,
+       (array_agg(j.p ORDER BY j.t) FILTER (WHERE j.t >= j.t50 + interval '24 hours'))[1] AS p24,
+       (array_agg(j.p ORDER BY j.t) FILTER (WHERE j.t >= j.t50 + interval '6 hours'))[1] AS p6,
+       max(j.usd) AS peak, (array_agg(j.usd ORDER BY j.t DESC))[1] AS last_usd,
+       extract(epoch FROM max(j.t))::bigint AS last_t,
+       extract(epoch FROM min(j.t) FILTER (WHERE j.usd >= 100000))::bigint AS t100,
+       extract(epoch FROM min(j.t) FILTER (WHERE j.usd >= 500000))::bigint AS t500,
+       extract(epoch FROM min(j.t) FILTER (WHERE j.usd >= 1000000))::bigint AS t1m,
+       p.symbol, p.launchpad, extract(epoch FROM p.launched_at)::bigint AS launch
+FROM j LEFT JOIN token_profiles p ON p.chain_id = :c AND p.address = j.token
+GROUP BY j.token, j.t50, p.symbol, p.launchpad, p.launched_at""", c=CHAIN, hu=HUSD)
+out("STUDY", len(study), "tokens reached $50K in 30 days", f"hype_usd={HUSD}")
+toks = [s["token"] for s in study]
+early = collections.defaultdict(dict)        # token -> wallet -> (first buy ts, hype)
+if toks:
+    for r in q("""SELECT t.token, t.wallet, extract(epoch FROM min(t.block_time))::bigint AS f,
+                         sum(coalesce(t.hype_wei, 0))::float / 1e18 AS h
+                  FROM trades t WHERE t.chain_id = :c AND t.kind = 'BUY' AND t.token = ANY(:toks)
+                  GROUP BY t.token, t.wallet""", c=CHAIN, toks=toks):
+        early[r["token"]][r["wallet"]] = (r["f"], r["h"])
+for s in study:
+    launch = s["launch"] or s["t50"]
+    s["age50"] = (s["t50"] - launch) / 60
+    ew = early.get(s["token"], {})
+    s["indep"] = {w for w, (f, h) in ew.items() if f <= s["t50"] and f - launch > 60 and w not in MUTED and w not in BLOCKED}
+    s["snip"] = {w for w, (f, h) in ew.items() if f - launch <= 60}
+    s["late"] = {w for w, (f, h) in ew.items() if f > s["t50"] and w not in MUTED and w not in BLOCKED}
+    s["peak_x"] = (s["pmax"] / s["p50"]) if s["p50"] else None
+    s["x24"] = (s["p24"] / s["p50"]) if s["p24"] and s["p50"] else None
+    s["x6"] = (s["p6"] / s["p50"]) if s["p6"] and s["p50"] else None
+# socials for the study set (Agora detail), and Montra fee / creator / bundle facts for Montra tokens
+for s in study:
+    try:
+        j = http.get(f"https://api.agoradex.app/api/tokens/{s['token']}", timeout=12).json()
+    except Exception:  # noqa: BLE001
+        j = {}
+    links = (j or {}).get("links") or {}
+    s["x"] = bool(links.get("x") or links.get("twitter"))
+    s["tg"] = bool(links.get("telegram"))
+    s["web"] = bool(links.get("website"))
+    s["creator"] = (j or {}).get("creator")
+    s["holders"] = (j or {}).get("holders")
+    time.sleep(0.1)
 
 
-def cls(s_):
-    if s_["peak_usd"] >= 1_000_000:
-        return "1M+"
-    if s_["peak_usd"] >= 500_000:
-        return "500K-1M"
-    if s_["peak_usd"] >= 100_000:
-        return "100K-500K"
-    return "50K-100K"
+def cls(s):
+    return "1M+" if s["peak"] >= 1e6 else "500K-1M" if s["peak"] >= 5e5 else "100K-500K" if s["peak"] >= 1e5 else "50K-100K"
+
+
+def med(v, f="{:.1f}"):
+    v = [x for x in v if x is not None]
+    return f.format(st.median(v)) if v else "-"
 
 
 groups = collections.defaultdict(list)
-for s_ in study:
-    groups[cls(s_)].append(s_)
-
-
-def med(v):
-    v = [x for x in v if x is not None]
-    return f"{st.median(v):.1f}" if v else "-"
-
-
+for s in study:
+    groups[cls(s)].append(s)
 for g in ("1M+", "500K-1M", "100K-500K", "50K-100K"):
     ss = groups.get(g, [])
     if not ss:
         out("GROUP", g, 0)
         continue
-    pads = collections.Counter(s_["pad"] for s_ in ss).most_common(4)
-    out("GROUP", g, len(ss), f"pads={pads}", f"age_at_50K_min={med([s_['age50'] for s_ in ss])}",
-        f"indep_tracked_before_50K={med([s_['n_indep'] for s_ in ss])}",
-        f"snipers={med([s_['n_snip'] for s_ in ss])}",
-        f"X={sum(s_['x'] for s_ in ss)}/{len(ss)} TG={sum(s_['tg'] for s_ in ss)}/{len(ss)} web={sum(s_['web'] for s_ in ss)}/{len(ss)}",
-        f"peak_x_from_50K={med([s_['peak_x'] for s_ in ss])}", f"x24h={med([s_['x24'] for s_ in ss])}",
-        f"now_vs_peak={med([s_['last_usd'] / s_['peak_usd'] for s_ in ss])}")
-for s_ in sorted(study, key=lambda s_: -s_["peak_usd"])[:45]:
-    c = s_["cross"]
-    out("RUNNER", s_["tok"], s_["sym"], s_["pad"], f"peak=${s_['peak_usd']:,.0f}", f"now=${s_['last_usd']:,.0f}",
-        f"age50={s_['age50']:.0f}m", f"to100K={(c[100_000] - s_['launch']) / 3600:.1f}h" if c[100_000] else "",
-        f"indep={s_['n_indep']}", f"snip={s_['n_snip']}", f"X={int(s_['x'])} TG={int(s_['tg'])} W={int(s_['web'])}",
-        f"peak_x={s_['peak_x']:.1f}", f"x24={s_['x24']:.2f}" if s_["x24"] else "x24=-")
-# wallets that were early (before $50K, not in the first minute) in many runners
-hits = collections.Counter()
-seen = collections.Counter()
-for s_ in study:
-    for w in s_["wallets_early"]:
+    n = len(ss)
+    out("GROUP", g, n, f"pads={collections.Counter(s['launchpad'] for s in ss).most_common(4)}",
+        f"age_at_50K_min_median={med([s['age50'] for s in ss])}",
+        f"indep_tracked_before_50K_median={med([len(s['indep']) for s in ss])}",
+        f"snipers_median={med([len(s['snip']) for s in ss])}",
+        f"X={sum(s['x'] for s in ss)}/{n} TG={sum(s['tg'] for s in ss)}/{n} web={sum(s['web'] for s in ss)}/{n}",
+        f"x6h_from_50K={med([s['x6'] for s in ss], '{:.2f}')}", f"x24h_from_50K={med([s['x24'] for s in ss], '{:.2f}')}",
+        f"peak_x_from_50K={med([s['peak_x'] for s in ss], '{:.2f}')}",
+        f"now_vs_peak={med([s['last_usd'] / s['peak'] for s in ss], '{:.2f}')}",
+        f"holders_now_median={med([s['holders'] for s in ss], '{:.0f}')}")
+# continuation odds from the $50K checkpoint, by feature
+reached = lambda s, th: s["peak"] >= th  # noqa: E731
+for name, f in (("all", lambda s: True), ("montra", lambda s: s["launchpad"] == "montra"),
+                ("eleos", lambda s: s["launchpad"] == "eleos"),
+                ("X+web", lambda s: s["x"] and s["web"]), ("no X", lambda s: not s["x"]),
+                ("age50<60m", lambda s: s["age50"] < 60), ("age50 1-6h", lambda s: 60 <= s["age50"] < 360),
+                ("age50>6h", lambda s: s["age50"] >= 360),
+                ("indep>=3", lambda s: len(s["indep"]) >= 3), ("indep=0", lambda s: len(s["indep"]) == 0),
+                ("montra+X+web+indep>=2", lambda s: s["launchpad"] == "montra" and s["x"] and s["web"] and len(s["indep"]) >= 2)):
+    ss = [s for s in study if f(s)]
+    if not ss:
+        continue
+    out("ODDS", name, f"n={len(ss)}", f"to100K={sum(reached(s, 1e5) for s in ss) / len(ss):.0%}",
+        f"to250K={sum(reached(s, 2.5e5) for s in ss) / len(ss):.0%}", f"to500K={sum(reached(s, 5e5) for s in ss) / len(ss):.0%}",
+        f"to1M={sum(reached(s, 1e6) for s in ss) / len(ss):.0%}",
+        f"x24_median={med([s['x24'] for s in ss], '{:.2f}')}", f"x24>1={sum(1 for s in ss if s['x24'] and s['x24'] > 1)}/{sum(1 for s in ss if s['x24'])}")
+for s in sorted(study, key=lambda s: -s["peak"])[:40]:
+    out("RUNNER", s["token"], (s["symbol"] or "")[:12], s["launchpad"], f"peak=${s['peak']:,.0f}", f"now=${s['last_usd']:,.0f}",
+        f"age50={s['age50']:.0f}m", f"to100K={(s['t100'] - (s['launch'] or s['t50'])) / 3600:.1f}h" if s["t100"] else "",
+        f"indep={len(s['indep'])}", f"snip={len(s['snip'])}", f"X={int(s['x'])}W={int(s['web'])}TG={int(s['tg'])}",
+        f"holders={s['holders']}", f"x24={s['x24']:.2f}" if s["x24"] else "x24=-", f"peakx={s['peak_x']:.1f}" if s["peak_x"] else "",
+        f"creator={(s['creator'] or '')[:10]}")
+# wallets early (before $50K, not in the first minute) in many winners vs losers
+hits, seen = collections.Counter(), collections.Counter()
+for s in study:
+    for w in s["indep"]:
         seen[w] += 1
-        if s_["peak_usd"] >= 250_000:
+        if s["peak"] >= 250_000:
             hits[w] += 1
-for w, n in hits.most_common(25):
-    out("EARLYW", w, f"early_in_250K+={n}", f"early_in_any_50K+={seen[w]}", f"hit={n / seen[w]:.0%}",
-        f"rank={rank.get(w)}", "muted" if w in MUTED else "")
+rank = {r["address"]: r["rank"] for r in q(
+    "SELECT e.address, e.rank FROM leaderboard_snapshot_entries e WHERE e.snapshot_id = "
+    "(SELECT max(id) FROM leaderboard_snapshots WHERE chain_id = :c AND complete AND row_count > 50)", c=CHAIN)}
+for w, n in sorted(seen.items(), key=lambda kv: (-hits[kv[0]], -kv[1]))[:25]:
+    out("EARLYW", w, f"early_in_250K+={hits[w]}", f"early_in_any_50K+={n}", f"hit={hits[w] / n:.0%}", f"rank={rank.get(w)}")
+# creators that launched more than one study token
+cr = collections.Counter(s["creator"] for s in study if s["creator"])
+out("REPEAT_CREATORS", [(c[:10], n) for c, n in cr.most_common(8) if n > 1])
 out("DONE", f"{time.time() - T0:.0f}s")
 PY_YUTORI
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-420 || true
