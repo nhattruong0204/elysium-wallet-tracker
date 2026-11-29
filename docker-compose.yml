@@ -69,6 +69,9 @@ services:
       # Last: 0xc57bf04f (2026-11-12), buys ~60% of a launch then splits it across 50 wallets.
       # 2026-11-27: 13 more transfer-only wallets on router 0x3e328152 (Agora ranks 60-100, silent
       # since 2026-11-20; wiki "Transfer-only group 2 router 0x3e328152").
+      # 2026-11-29: 0x4a9c6c5c (Agora #24), an Eleos launch flipper: buys fresh launches in
+      # 10-12 HYPE chunks and sells ~1.6 min later; 0/3 and -128 HYPE on followable trades
+      # (wiki "Eleos launch flipper 0x4a9c6c5c").
       # (No comment lines inside the list: a folded scalar would read them as addresses.)
       TRACKING_BLOCKED_WALLETS: &blocked-wallets >-
         0xf70da97812cb96acdf810712aa562db8dfa3dbef
@@ -116,6 +119,7 @@ services:
         0xbde6fdcbc0e882388727583327497e0c4a4573b0
         0xe0925725a3eaf65bd744eb970415e7f114ddfabe
         0xfe167490561449a8138ed5e7b062a9583ed14a43
+        0x4a9c6c5c5b5a4847de4e87375b232c9def3779ae
     volumes:
       - ./config:/config:ro        # config.yaml + watchlist.txt
       - tracker-data:/data         # v0.1/v0.2 SQLite file lives here (for --import-sqlite)

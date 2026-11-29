@@ -415,6 +415,10 @@ recorded for them, and the website shows their history only.
 Blocked on 2026-11-11 (owner decision, the five wallets the automated-wallet dry run flagged):
 `0xf70da978…dbef`, `0xf8fe0956…24e6`, `0x00c18c85…592e`, `0x75d2ae08…4dfb08`, `0xfffff389…f7d9`.
 
+Blocked on 2026-11-29 (owner request, after Telegram filled with fresh Eleos launches):
+`0x4a9c6c5c5b5a4847de4e87375b232c9def3779ae` (Agora #24), an Eleos launch flipper. Record:
+wiki "Eleos launch flipper 0x4a9c6c5c".
+
 To reinstate one: delete its line, recreate the tracker (`action=tracker`). It is re-enrolled on
 the next leaderboard refresh; the blocks it missed are a recorded coverage gap, not back-filled.
 
@@ -588,6 +592,7 @@ Montra's token detail (`api.montramarkets.xyz/api/tokens/<token>`) must also sho
 - Stop at -35%.
 - Sell half at +100%, then trail the rest 30% from its peak.
 - Time stop at 72 h. After an exit the token has a 24 h cooldown.
+- These rules and the leader-position check run every 10 s (`paper.poll_s`; it was 60 s until 2026-11-29), the cadence of a stop-loss bot. Each check is one Montra call per open position, at most 30 a minute. A 429 pauses the book's Montra calls for 5-600 s, and meanwhile only the time stop and the leader check run. A dump inside a single transaction still fills below the stop, as it would for a real bot.
 
 **Risk:**
 - Equity down 20% in a UTC day stops new entries until 00:00 UTC.
@@ -602,6 +607,7 @@ Montra's token detail (`api.montramarkets.xyz/api/tokens/<token>`) must also sho
 **Operation:**
 - `PAPER_BOOK=on` in the tracker's environment (compose) turns it on; `off` stops it.
 - State is one JSON document in `service_state` (`paper:<book>`). It survives restarts and redeploys, and open positions are re-marked on start.
+- Entries, exits and every card are written at once. Price updates alone (last price, peak) are written at most once a minute (`paper.save_every_s`), so a restart can lose up to a minute of marks but never a trade or a card.
 - `PAPER_BOOK_NAME=life-2` starts a new book. The old one stays readable under its own key.
 - Rules live in `paper.*` in `config.yaml`. Defaults are in `PaperBookConfig`, each with the evidence behind it in the module docstring.
 - The work runs on its own thread. The engine only hands it committed alert payloads, so a slow Montra answer never delays indexing, and a failing book never blocks an alert.
