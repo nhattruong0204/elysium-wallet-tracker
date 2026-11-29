@@ -70,7 +70,9 @@ class Tracker:
         ) if ic.launch_watch else None
         self._next_launch = 0.0
         self.notifier = Notifier(self.store, cfg.telegram, dry_run, renderer=self.render_alert,
-                                 suppress_tokens=cfg.alerts.telegram_mute_tokens)
+                                 suppress_tokens=cfg.alerts.telegram_mute_tokens,
+                                 suppress_launchpads=cfg.alerts.telegram_mute_launchpads,
+                                 launchpad_of=self.token_launchpad)
         self.paper = None
         self._paper_stop = threading.Event()
         if cfg.paper.enabled and not dry_run:
@@ -90,6 +92,14 @@ class Tracker:
         self._next_heads = 0.0
         self._next_disk = 0.0
         self._stop = False
+
+    def token_launchpad(self, token: str) -> str | None:
+        """Agora's launchpad for `token` (the cached lookup the card uses), else the stored
+        token profile; None when neither knows."""
+        info = self.market.token(token)
+        if info is not None and info.launchpad:
+            return info.launchpad.strip().lower()
+        return self.store.token_launchpad(token)
 
     def render_alert(self, row: dict) -> tuple[str, dict | None, str | None]:
         """Re-render a stored alert with fresh market data (called by the notifier)."""

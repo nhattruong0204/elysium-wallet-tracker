@@ -17,21 +17,42 @@ log = logging.getLogger(__name__)
 
 class Notifier:
     SUPPRESSED = "suppressed: not sent (alerts.telegram_mute_tokens)"
+    SUPPRESSED_PAD = "suppressed: {pad} token, not sent (alerts.telegram_mute_launchpads)"
 
     def __init__(self, store: Store, cfg: TelegramConfig, dry_run: bool = False,
                  renderer: Callable[[dict], tuple] | None = None,
-                 suppress_tokens: Iterable[str] = ()):
+                 suppress_tokens: Iterable[str] = (),
+                 suppress_launchpads: Iterable[str] = (),
+                 launchpad_of: Callable[[str], str | None] | None = None):
         self.store, self.cfg = store, cfg
         self.renderer = renderer
         # alerts about these tokens (payload["token"], exact address) are never sent, including
         # ones queued before the mute was configured (closed as 'dead' with SUPPRESSED)
         self.suppress = frozenset(x.lower() for x in suppress_tokens)
+        # alerts about tokens of these launchpads are never sent either; `launchpad_of` answers
+        # per token (None = unknown: the alert goes out, as with any missing market data)
+        self.suppress_pads = frozenset(x.strip().lower() for x in suppress_launchpads)
+        self.launchpad_of = launchpad_of
         self.enabled = bool(cfg.bot_token and cfg.chat_id) and not dry_run
         self.session = requests.Session()
         self._last = 0.0
         self._blocked_until = 0.0
         if not self.enabled:
             log.info("Telegram not configured (or --dry-run): alerts print to stdout")
+
+    def _muted_pad(self, row: dict, tok: str) -> str | None:
+        """The muted launchpad of this alert's token, or None (not muted, no token, a paper
+        book card, or the launchpad is unknown or its lookup failed)."""
+        if not (self.suppress_pads and self.launchpad_of and tok):
+            return None
+        if (row.get("payload") or {}).get("type") == "paper":
+            return None
+        try:
+            pad = (self.launchpad_of(tok) or "").strip().lower()
+        except Exception:  # noqa: BLE001 - an unknown launchpad never holds an alert back
+            log.warning("launchpad lookup for %s failed; sending", tok, exc_info=True)
+            return None
+        return pad if pad in self.suppress_pads else None
 
     def _render(self, row: dict) -> tuple[str, dict | None, str | None]:
         """Final text, inline keyboard and optional image URL shown above the card. A
@@ -118,6 +139,10 @@ class Notifier:
                 tok = str((row.get("payload") or {}).get("token") or "").lower()
                 if tok and tok in self.suppress:      # queued after the bulk pass above
                     self.store.mark_suppressed(c, row["id"], self.SUPPRESSED)
+                    continue
+                pad = self._muted_pad(row, tok)
+                if pad:
+                    self.store.mark_suppressed(c, row["id"], self.SUPPRESSED_PAD.format(pad=pad))
                     continue
                 text, markup, preview = self._render(row)
                 ok, err, permanent = self._send(text, markup, preview)

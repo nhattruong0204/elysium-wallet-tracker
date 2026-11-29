@@ -272,6 +272,14 @@ and look-alike tokens with the same symbol still alert (exact address match only
 It differs from `mute_tokens` (also hides the token on the Activity tab and keeps it out of
 cluster signals) and from `ignore_tokens` (dropped before indexing). Neither is used for USDC.
 
+**By launchpad (2026-11-29):** `alerts.telegram_mute_launchpads` / `ALERTS_TELEGRAM_MUTE_LAUNCHPADS`
+(tracker only) applies the same Telegram-only mute to every token of a launchpad, by Agora's name
+for it. The notifier checks it at send time with the card's own market lookup, falling back to
+`token_profiles`. An unknown launchpad or a failed lookup sends the alert, as any missing market
+data does. Paper book cards are never muted. Closed alerts read "suppressed: eleos token, not
+sent ..." and count as suppressed, not failed. **Muted:** `eleos`, where 7 days of
+tracked-wallet buys were at -97% median on Agora by 11-29 (wiki "Eleos launch farm 2026-11-29").
+
 **Muted on mainnet:** `0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65` (`0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65`)
 — Elysium's bridged USDC (shown as USDC / USDC.e, 6 decimals): the Arbitrum-Orbit-gateway
 representation of Circle's HyperEVM USDC `0xb88339CB7199b77E23DB6E890353E22632Ba630f`.
@@ -672,11 +680,14 @@ Unlike the launch-cohort detector (7-day lookback) the list does not expire when
 stops, and it works with `ALERTS_COHORT_FILTER=off`. The same list goes to the tracker, web and
 consensus-alerts services by YAML anchor. A wallet on both lists is blocked.
 
-Nobody is muted today. Owner decision 2026-11-12: wallets with no decoded buy or sell
-(transfer-only) are blocked instead, and the cohort that really trades (launch cohort 2) is
-followed as usual, under the launch-cohort detector. To mute a wallet, add
-`TRACKING_MUTED_WALLETS` with its address to the tracker, web and consensus-alerts services
-(one YAML anchor) and redeploy the three.
+Owner decision 2026-11-12: wallets with no decoded buy or sell (transfer-only) are blocked
+instead, and the cohort that really trades (launch cohort 2) is followed as usual, under the
+launch-cohort detector.
+
+**Muted since 2026-11-29: 32 Eleos launch flippers** (owner request). Each buys Eleos launches
+within minutes, mostly in the first 60 s, and sells within about 1-3 minutes. Evidence and the list
+are in the wiki, "Eleos launch farm 2026-11-29". The list is `TRACKING_MUTED_WALLETS: &muted-wallets`
+on the tracker, aliased on web and consensus-alerts; redeploy all three after a change.
 
 ## Transfer-only wallets (blocked 2026-11-12)
 

@@ -10,7 +10,8 @@ Findings about tracked wallets, kept out of the issue tracker so they stay reada
 | [Transfer-only group on contract 0x1b341fdd](Transfer-only-group-0x1b341fdd) | 7 | blocked (transfer-only) |
 | [Same-block pair groups](Same-block-pair-groups) | 18 in 7 groups | followed, labelled |
 | [Launch distributor 0xc57bf04f](Launch-distributor-0xc57bf04f) | 1 | blocked |
-- [Eleos launch flipper 0x4a9c6c5c (blocked 2026-11-29)](Eleos-launch-flipper-0x4a9c6c5c)
+| [Eleos launch flipper 0x4a9c6c5c](Eleos-launch-flipper-0x4a9c6c5c) | 1 | blocked (2026-11-29) |
+| [Eleos launch farm: Eleos tokens and 32 flippers](Eleos-launch-farm-2026-11-29) | 32 | muted; Eleos tokens not alerted (2026-11-29) |
 | [Transfer-only group 2 on router 0x3e328152](Transfer-only-group-2-router-0x3e328152) | 13 | blocked |
 | Serial token launchers (rule, see the weekly review) | 41 this week | never alerted (automatic) |
 
