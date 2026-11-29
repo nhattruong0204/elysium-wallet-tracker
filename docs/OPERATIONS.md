@@ -415,6 +415,10 @@ recorded for them, and the website shows their history only.
 Blocked on 2026-11-11 (owner decision, the five wallets the automated-wallet dry run flagged):
 `0xf70da978…dbef`, `0xf8fe0956…24e6`, `0x00c18c85…592e`, `0x75d2ae08…4dfb08`, `0xfffff389…f7d9`.
 
+Blocked on 2026-11-29 (owner request, after Telegram filled with fresh Eleos launches):
+`0x4a9c6c5c5b5a4847de4e87375b232c9def3779ae` (Agora #24), an Eleos launch flipper. Record:
+wiki "Eleos launch flipper 0x4a9c6c5c".
+
 To reinstate one: delete its line, recreate the tracker (`action=tracker`). It is re-enrolled on
 the next leaderboard refresh; the blocks it missed are a recorded coverage gap, not back-filled.
 
