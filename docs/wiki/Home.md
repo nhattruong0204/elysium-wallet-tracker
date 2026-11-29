@@ -16,6 +16,7 @@ Findings about tracked wallets, kept out of the issue tracker so they stay reada
 | Serial token launchers (rule, see the weekly review) | 41 this week | never alerted (automatic) |
 
 ## Scans
+- [Yutori ($YTR): launch bundle, buyers, project check, and what Montra runners share (2026-11-29)](Yutori-YTR-investigation-2026-11-29)
 - [Weekly review 2026-11-19 to 11-26: smart money, launchers, inactive wallets, Consensus](Weekly-review-2026-11-26)
 - [Launcher tokens and a 30-day Consensus replay (2026-11-27)](Launcher-tokens-and-Consensus-replay-2026-11-27)
 - [Transfer-only scan (2026-11-12)](Transfer-only-scan)
