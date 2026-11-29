@@ -699,131 +699,76 @@ PY
     tracker_alive
     ;;
   wallet-probe)
-    # Read-only: the dip events one by one, -20% sensitivity (READ ONLY session, 1.5 s apart on Agora).
+    # Read-only: Elysium RPC candidates from this VPS (Kleos is shutting down), and the tracker's RPC log lines.
     need_docker
-    rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe && chmod 755 /tmp/elysium-probe
-    cat > /tmp/elysium-probe/run.py <<'PY_RUN'
-"""Read-only event study on our market snapshots (tracker role, READ ONLY) + Montra fee/quote + Agora candles."""
-import json, os, sys, time, urllib.request, statistics as st
-from collections import defaultdict, Counter
-sys.path.insert(0, "/app")
-import sqlalchemy as sa
-from agora_tracker.launchers import load_launchers
-C = 99901
-UA = {"user-agent": "elysium-wallet-tracker research", "accept": "application/json"}
-def get(url, pause):
+    psql_admin -At -c "SELECT address FROM wallet_watchlist WHERE status = 'active' AND removed_at IS NULL LIMIT 50" > /tmp/rpc_wallets.txt || true
+    psql_admin -At -c "SELECT min(block_number) FROM trades WHERE chain_id = 99901 AND block_time >= '2026-11-03' AND block_time < '2026-11-04'" > /tmp/rpc_oldblock.txt || true
+    cat > /tmp/probe_rpc.py <<'PY_RUN'
+"""Read-only RPC check from the VPS: chain id, head lag, latency, the tracker's log queries, batch, history."""
+import json, statistics as st, sys, time, urllib.request
+from urllib.parse import urlsplit
+TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+CANDS = ["https://rpc.thekleos.pro/rpc", "https://rpc.thekleos.xyz/rpc", "https://rpc-live.boxa.club",
+         "https://rpc-live.elyspump.com", "https://rpc.elysium.kinetiq.xyz", "https://elysium-rpc.publicnode.com",
+         "https://elysium.drpc.org", "https://rpc.agoradex.app", "https://rpc.eleos.fun"]
+wallets = [l.strip().lower() for l in open(sys.argv[1]) if l.strip().startswith("0x")][:50]
+old_block = int(open(sys.argv[2]).read().strip() or 0)
+def call(url, method, params, timeout=30):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    req = urllib.request.Request(url, data=body, headers={"content-type": "application/json", "user-agent": "elysium-wallet-tracker rpc-check"})
+    t = time.monotonic()
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=25) as r:
-            return json.loads(r.read())
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            j = json.loads(r.read())
+        dt = time.monotonic() - t
+        if isinstance(j, dict) and j.get("error"):
+            return None, dt, "rpc error: " + str(j["error"].get("message", ""))[:60]
+        return j.get("result"), dt, None
     except Exception as e:
-        return {"_err": "%s %s" % (type(e).__name__, getattr(e, "code", ""))}
-    finally:
-        time.sleep(pause)
-eng = sa.create_engine(os.environ["DATABASE_URL"], connect_args={
-    "options": "-c default_transaction_read_only=on -c statement_timeout=120000"})
-now = time.time()
-with eng.connect() as c:
-    L = load_launchers(c, chain_id=C, lookback_days=30, window_s=2, min_launches=3)
-    rows = c.execute(sa.text("""
-      SELECT s.token, extract(epoch FROM s.captured_at)::float, s.price_hype::float, s.mcap_hype::float,
-             s.change_24h::float, s.buys_24h, extract(epoch FROM p.launched_at)::float
-        FROM token_market_snapshots s
-        JOIN token_profiles p ON p.chain_id = s.chain_id AND p.address = s.token
-       WHERE s.chain_id = :c AND s.source = 'agora' AND p.launchpad = 'montra'
-         AND s.captured_at >= now() - interval '8 days' AND s.captured_at < now() - interval '24 hours'
-         AND s.price_hype > 0 AND s.mcap_hype > 0 AND p.launched_at IS NOT NULL
-       ORDER BY s.token, s.captured_at"""), {"c": C}).all()
-series = defaultdict(list)
-for r in rows:
-    if r[0] not in L.tokens:
-        series[r[0]].append(r[1:])
-print("EV|snapshot rows=%d montra tokens=%d (launcher tokens excluded: %d)" % (len(rows), len(series), len(L.tokens)))
-cand = [t for t, v in series.items() if max(x[2] for x in v) >= 1600]
-cand.sort(key=lambda t: -max(x[2] for x in series[t]))
-cand = cand[:420]
-meta = {}
-for t in cand:
-    d = get("https://api.montramarkets.xyz/api/tokens/" + t, 0.45)
-    if "_err" in d:
-        continue
-    meta[t] = (str((d.get("quote") or {}).get("symbol") or ""), int(d.get("totalFeePips") or 0), d.get("symbol"))
-q = Counter(m[0] for m in meta.values())
-print("EV|candidates=%d with Montra card=%d quotes=%s" % (len(cand), len(meta), dict(q)))
-K = 0.0031     # HYPE per KNTQ (Agora, late Nov); Agora reported KNTQ pools in KNTQ
-events = []
-for t, (quote, fee, sym) in meta.items():
-    if quote not in ("HYPE", "KNTQ"):
-        continue                      # MONTRA-quoted pools: Agora's figures are not usable
-    k = 1.0 if quote == "HYPE" else K
-    e1 = e3 = False
-    e2_days = set()
-    for ts, px, mc, ch24, buys, la in series[t]:
-        age = ts - la
-        mct = mc * k
-        if False:
-            events.append(("E1 breakout: >=$50k after 6h", t, ts, px, fee, sym)); e1 = True
-        if age >= 48 * 3600 and mct >= 1600 and ch24 is not None and ch24 <= -0.20:
-            day = int(ts // 86400)
-            if day not in e2_days:
-                events.append(("E2b dip: >=$100k, 2d+ old, -20% in 24h", t, ts, px, fee, sym)); e2_days.add(day)
-        if False:
-            events.append(("E3 momentum: >=$19k at 1-6h, 100+ buys", t, ts, px, fee, sym)); e3 = True
-print("EV|events=%s" % dict(Counter(e[0] for e in events)))
-need = sorted({e[1] for e in events})[:200]
-cd = {}
-for t in need:
-    j = get("https://api.agoradex.app/api/tokens/%s?range=7d" % t, 1.5)
-    cs = j.get("candles") if isinstance(j, dict) else None
-    if cs:
-        if not cd:
-            print("EV|sample candle=%s first_t=%s last_t=%s" % (json.dumps(cs[0])[:120], cs[0][0], cs[-1][0]))
-        cd[t] = [((x[0] / 1000 if x[0] > 1e11 else float(x[0])), float(x[2]), float(x[3]), float(x[4]))
-                 for x in cs if x and x[4]]
-print("EV|tokens with candles=%d of %d" % (len(cd), len(need)))
-skip = Counter()
-SL = 0.005
-res = defaultdict(list)
-for name, t, ts, px, fee, sym in events:
-    cs = cd.get(t)
-    if not cs:
-        skip["no candles"] += 1; continue
-    if cs[-1][0] < ts or cs[0][0] > ts + 3600:
-        skip["candles do not cover the event"] += 1; continue
-    f = fee / 1e6
-    cost = (1 - f) ** 2 * (1 - SL) ** 2
-    after = [x for x in cs if x[0] >= ts]
-    if not after:
-        continue
-    # 24h close
-    c24 = next((x[3] for x in after if x[0] >= ts + 86400), after[-1][3])
-    r24 = c24 / px * cost - 1
-    # bracket within 72h: +100% take profit vs -35% stop; same-bucket ambiguity counts as stop
-    out = None
-    for tt, h, l, c in after:
-        if tt > ts + 72 * 3600: break
-        hit_sl, hit_tp = l <= px * 0.65, h >= px * 2.0
-        if hit_sl: out = ("stop", 0.65 * cost - 1); break
-        if hit_tp: out = ("tp", 2.0 * cost - 1); break
-    if out is None:
-        c72 = next((x[3] for x in after if x[0] >= ts + 72 * 3600), after[-1][3])
-        out = ("time", c72 / px * cost - 1)
-    tier = "fee<=2%" if fee <= 20000 else "fee>2%"
-    if name.startswith("E2"):  # sensitivity run
-        print("E2ROW|%s|%s|%s|fee=%.0f%%|24h=%+.0f%%|bracket=%s %+.0f%%" % (
-            sym, t[:10], time.strftime("%m-%d %H:%M", time.gmtime(ts)), fee / 1e4, 100 * r24, out[0], 100 * out[1]))
-    res[(name, "all")].append((r24, out))
-    res[(name, tier)].append((r24, out))
-for key in sorted(res):
-    v = res[key]
-    r24 = [x[0] for x in v]; br = [x[1][1] for x in v]; kinds = Counter(x[1][0] for x in v)
-    print("RES|%s|%s|n=%d|24h: median=%+.0f%% mean=%+.0f%% win=%.0f%%|bracket: tp=%d stop=%d time=%d EV=%+.1f%%/trade" % (
-        key[0], key[1], len(v), 100 * st.median(r24), 100 * st.mean(r24), 100 * sum(x > 0 for x in r24) / len(r24),
-        kinds["tp"], kinds["stop"], kinds["time"], 100 * st.mean(br)))
-print("EV|skipped=%s" % dict(skip))
+        return None, time.monotonic() - t, "%s %s" % (type(e).__name__, getattr(e, "code", ""))
+def batch(url, n=10, start=0):
+    body = json.dumps([{"jsonrpc": "2.0", "id": i, "method": "eth_getBlockByNumber", "params": [hex(start - i), False]} for i in range(n)]).encode()
+    req = urllib.request.Request(url, data=body, headers={"content-type": "application/json", "user-agent": "elysium-wallet-tracker rpc-check"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            j = json.loads(r.read())
+        return sum(1 for x in j if isinstance(x, dict) and x.get("result")) if isinstance(j, list) else 0
+    except Exception as e:
+        return "%s %s" % (type(e).__name__, getattr(e, "code", ""))
+heads = {}
+res = {}
+for u in CANDS:
+    host = urlsplit(u).hostname
+    cid, _, err = call(u, "eth_chainId", [], 15)
+    if cid is None:
+        print("RPC|%s|DOWN|%s" % (host, err)); continue
+    lats, hb = [], None
+    for _ in range(5):
+        h, dt, e = call(u, "eth_blockNumber", [], 15)
+        if h: lats.append(dt); hb = int(h, 16)
+        time.sleep(0.2)
+    heads[u] = hb
+    res[u] = {"host": host, "cid": int(cid, 16), "lat": st.median(lats) if lats else None}
+best = max(v for v in heads.values() if v)
+for u, r in res.items():
+    hb = heads.get(u) or 0
+    t0 = best - 1100
+    unf, dt1, e1 = call(u, "eth_getLogs", [{"fromBlock": hex(t0), "toBlock": hex(t0 + 999), "topics": [TRANSFER]}])
+    topics = ["0x" + "0" * 24 + w[2:] for w in wallets]
+    flt, dt2, e2 = call(u, "eth_getLogs", [{"fromBlock": hex(best - 2100), "toBlock": hex(best - 101), "topics": [TRANSFER, topics]}])
+    hist, dt3, e3 = (call(u, "eth_getLogs", [{"fromBlock": hex(old_block), "toBlock": hex(old_block + 99), "topics": [TRANSFER]}]) if old_block else (None, 0, "no block"))
+    b = batch(u, 10, best - 50)
+    print("RPC|%s|chain=%s|lag=%s|lat=%.0fms|unfiltered1000=%s|filtered50x2000=%s|history(11-03)=%s|batch10=%s" % (
+        r["host"], r["cid"], best - hb, 1000 * (r["lat"] or 0),
+        ("%d logs %.1fs" % (len(unf), dt1)) if isinstance(unf, list) else e1,
+        ("%d logs %.1fs" % (len(flt), dt2)) if isinstance(flt, list) else e2,
+        ("%d logs %.1fs" % (len(hist), dt3)) if isinstance(hist, list) else e3, b))
+    time.sleep(0.5)
 PY_RUN
-    chmod 644 /tmp/elysium-probe/*.py
-    docker compose run -T --rm --no-deps -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | grep -v "^ Container\|Creating\|Created" | cut -c1-320 || true
-    rm -rf /tmp/elysium-probe
+    python3 /tmp/probe_rpc.py /tmp/rpc_wallets.txt /tmp/rpc_oldblock.txt 2>&1 | cut -c1-300 || true
+    rm -f /tmp/probe_rpc.py /tmp/rpc_wallets.txt /tmp/rpc_oldblock.txt
+    docker logs --since 12h elysium-wallet-tracker 2>&1 | grep -iE "rpc|node|failover|head lag|unreachable" | grep -viE "api.telegram" | tail -12 | cut -c1-220 | sed 's/^/TLOG|/' || true
+    docker logs --since 12h elysium-ui 2>&1 | grep -iE "rpc|node|failover|unreachable" | tail -5 | cut -c1-200 | sed 's/^/ULOG|/' || true
     ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
