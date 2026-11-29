@@ -1,2 +1,2 @@
-action=wallet-probe
-# post-deploy check 06f34cf: tracker config, block list, paper book 2026-11-29T04:25Z
+action=backup
+# first backup with the #152 restore-test fix at 12ee881, 2026-11-29T04:17Z

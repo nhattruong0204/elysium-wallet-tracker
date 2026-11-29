@@ -698,40 +698,6 @@ PY
     consensus_state
     tracker_alive
     ;;
-  wallet-probe)
-    # Read-only post-deploy check: images, the tracker's config as it loads it (paper cadence,
-    # block list), tracker log lines, 0x4a9c alerts and trades since the restart, the website label.
-    need_docker
-    W=0x4a9c6c5c5b5a4847de4e87375b232c9def3779ae
-    S=$(docker inspect -f '{{.State.StartedAt}}' elysium-wallet-tracker)
-    echo "IMG|tracker $(docker inspect -f '{{.Image}}' elysium-wallet-tracker | cut -c1-19) started ${S%%.*} health $(docker inspect -f '{{.State.Health.Status}}' elysium-wallet-tracker 2>/dev/null)"
-    echo "IMG|web $(docker inspect -f '{{.Image}}' elysium-web | cut -c1-19) started $(docker inspect -f '{{.State.StartedAt}}' elysium-web | cut -c1-19) health $(docker inspect -f '{{.State.Health.Status}}' elysium-web 2>/dev/null)"
-    echo "IMG|ui $(docker inspect -f '{{.Image}}' elysium-ui | cut -c1-19) | :latest $(docker image inspect -f '{{.Id}}' elysium-wallet-tracker:latest | cut -c1-19)"
-    for c in elysium-wallet-tracker elysium-web; do
-      echo "ENV|$c TRACKING_BLOCKED_WALLETS has 0x4a9c: $(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | grep '^TRACKING_BLOCKED_WALLETS=' | grep -c "$W")"
-    done
-    docker compose run -T --rm --no-deps --entrypoint python tracker -c "
-from agora_tracker.config import load_config
-c = load_config('/config/config.yaml')
-p = c.paper
-print('CFG|paper enabled=%s book=%s poll_s=%s save_every_s=%s quote_cache_s=%s' % (p.enabled, p.book, p.poll_s, p.save_every_s, p.quote_cache_s))
-print('CFG|blocked wallets=%d, 0x4a9c blocked=%s' % (len(c.tracking.blocked_wallets), '$W' in c.tracking.blocked_wallets))
-" 2>&1 | grep '^CFG|' || echo "CFG|config check failed"
-    docker logs --since 30m elysium-wallet-tracker 2>&1 | grep -E "paper book|paper: (BUY|SELL)|montra: rate|step failed|Traceback|ERROR" | tail -12 | cut -c1-200 | sed 's/^/TLOG|/' || true
-    psql_admin -At -F'|' -c "SELECT 'SINCE', (SELECT count(*) FROM notification_outbox WHERE created_at > '$S'::timestamptz AND payload->>'type' = 'trade'), (SELECT count(*) FROM notification_outbox WHERE created_at > '$S'::timestamptz AND payload->>'type' = 'trade' AND lower(payload->>'wallet') = '$W'), (SELECT count(*) FROM trades WHERE chain_id = 99901 AND wallet = '$W' AND block_time > '$S'::timestamptz), (SELECT max(block_time) FROM trades WHERE chain_id = 99901)" | sed 's/^/DB|trade alerts since restart, from 0x4a9c, 0x4a9c trades indexed, latest trade: /' || true
-    psql_admin -At -c "SELECT value->>'v' FROM service_state WHERE key = 'paper:life-1'" | python3 -c '
-import json, sys, time
-b = json.loads(sys.stdin.read())
-st, now = b["stats"], time.time()
-print("BOOK|status=%s cash=$%.2f open=%d closed=%d W/L=%d/%d seq=%s" % (b["status"], b["cash"], len(b["open"]), st["trades"], st["wins"], st["losses"], b["seq"]))
-for p in b["open"].values():
-    print("OPEN|#%s %s last %+.1f%% vs entry, marked %.0fs ago" % (p["id"], p["symbol"][:10], 100 * (p["last_px"] / p["entry_px"] - 1), now - p["last_px_at"]))
-' || echo "BOOK|read failed"
-    curl -s -m 30 "http://127.0.0.1:8100/api/v1/wallets/$W" | python3 -c 'import json, sys; s = json.dumps(json.load(sys.stdin)); print("WEB|api/v1/wallets/0x4a9c: blocked flag %s" % ("present" if "\"blocked\"" in s else "absent"))' || echo "WEB|api wallet failed"
-    curl -s -m 30 -o /tmp/w.html -w "WEB|/wallets/0x4a9c %{http_code} %{time_total}s" "http://127.0.0.1:8100/wallets/$W" || true
-    echo " | mentions the block list: $(grep -c -i 'block list' /tmp/w.html 2>/dev/null)"
-    rm -f /tmp/w.html
-    ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
     ;;
