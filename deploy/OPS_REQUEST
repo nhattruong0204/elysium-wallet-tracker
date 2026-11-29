@@ -1,3 +1,2 @@
-action=web
-backup_run=46224038323
-# website for #150 (blocked label for 0x4a9c) at 12ee881, 2026-11-29T04:30Z
+action=wallet-probe
+# post-deploy check 12ee881: web block label, tracker, paper 2026-11-29T04:40Z
