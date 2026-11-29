@@ -25,6 +25,12 @@ Rules, and the evidence behind each (docs/wiki/How-tracked-wallets-made-money-20
 * Exit when the leader sells (the tested rule; also caught from the leader's position when
   the sell itself was too small to alert), stop at -35%, sell half at +100% and trail the
   rest 30% from its peak, give up after 72 h.
+* Check the price rules and the leader's position every `poll_s` (10 s), the cadence a
+  stop-loss bot would use. At 60 s the first book's 7 stops filled at -47% on average
+  (worst -69%) against the -35% stop. Montra's API is fresh enough for 10 s to matter: its
+  CDN keeps a token card 3 s (s-maxage=3), and on 2026-11-29 a buy reached it about 12 s
+  after its block (Agora's API: about 30 s). A dump inside one transaction still gaps
+  through any stop: that is slippage, not latency.
 * Size 10% of equity (at least $5), at most 5 positions, one per token, at most 2 copied
   from the same wallet (on 11-28 one wallet made most of the qualifying buys), 24 h
   cooldown after an exit. Equity down 20% in a UTC day halts new entries until the next day. Equity at or
@@ -349,6 +355,8 @@ class PaperBook:
         self.key = f"paper:{cfg.book}"
         self.q: queue.Queue[dict] = queue.Queue(maxsize=1000)
         self._next_poll = 0.0
+        self._urgent = False                # a card went out or the day rolled: write now
+        self._saved_at = float("-inf")      # self.now() of the last write
         self.book = self._load()
 
     # persistence ---------------------------------------------------------------------------
@@ -368,11 +376,22 @@ class PaperBook:
                    f"💵 Bankroll {money(self.cfg.bankroll_usd)} · {self._rules_line()}\n"
                    f"☠️ Dies at {money(self.cfg.death_equity_usd)} · renewal check "
                    f"{self._local(book['renew_at']):%d %b}", book=book)
-        self.store.set_kv(self.key, json.dumps(book))
+        self.book = book
+        self._save()
         return book
 
     def _save(self) -> None:
         self.store.set_kv(self.key, json.dumps(self.book))
+        self._urgent, self._saved_at = False, self.now()
+
+    def _flush(self, now: float) -> None:
+        """Write the book at once after a card or a new day, and otherwise (price marks alone,
+        skip counters) at most every `save_every_s`, which keeps the row's write rate where it
+        was before 10 s polling. Cards cannot wait: each one bumps `seq`, which is part of its
+        outbox dedup key, so a seq lost in a restart would make the next card of that kind a
+        silent duplicate. A clock that went backwards also writes."""
+        if self._urgent or not 0 <= now - self._saved_at < self.cfg.save_every_s:
+            self._save()
 
     def _rules_line(self) -> str:
         c = self.cfg
@@ -387,6 +406,7 @@ class PaperBook:
               book: dict | None = None) -> None:
         b = book or self.book
         b["seq"] = int(b.get("seq") or 0) + 1
+        self._urgent = True
         payload = {"type": "paper", "kind": kind, "text": text, "book": self.cfg.book}
         if token:
             payload["token"] = token
@@ -417,8 +437,10 @@ class PaperBook:
                 if payload is not None:
                     self.handle(payload)
                 if time.monotonic() >= self._next_poll:
-                    self._next_poll = time.monotonic() + self.cfg.poll_s
-                    self.poll()
+                    try:
+                        self.poll()
+                    finally:    # counted from the end: a slow Montra still leaves signals time
+                        self._next_poll = time.monotonic() + self.cfg.poll_s
             except Exception:  # noqa: BLE001 - keep the book alive; the next step retries
                 log.exception("paper book step failed")
 
@@ -561,30 +583,30 @@ class PaperBook:
 
     # periodic ------------------------------------------------------------------------------
     def poll(self) -> None:
+        """Every `poll_s`: re-price each open position (one Montra call each, cached for
+        `quote_cache_s`), apply the price rules and the leader-position check, then the daily
+        card. Montra unavailable or rate-limited: no price this round, so only the time stop
+        and the leader check apply until it answers again."""
         if self.book["status"] != "alive":
             return
         now = self.now()
         self._roll_day(now)
-        changed = False
         for token, pos in list(self.book["open"].items()):
             q = quote_from(self.montra.card(token), now)
             if q is not None:
                 pos["last_px"], pos["last_px_at"] = q.price_usd, now
                 pos["peak_px"] = max(pos["peak_px"], q.price_usd)
                 pos["pool_fee"] = q.pool_fee
-                changed = True
                 rule = exit_rule(pos, q.price_usd, self.cfg, now)
                 if rule:
                     self._exit(pos, rule[0], rule[1], now, q.price_usd)
                     continue
             elif now - pos["opened_at"] >= self.cfg.time_stop_h * 3600:
                 self._exit(pos, 1.0, f"time stop ({self.cfg.time_stop_h:g} h, last price)", now)
-                changed = True
                 continue
             if self._leader_left(pos):
                 self._exit(pos, 1.0, "leader sold (position check)", now)
-                changed = True
-        self._after_change(now, report=True, changed=changed)
+        self._after_change(now, report=True)
 
     def _leader_left(self, pos: dict) -> bool:
         """The leader's own position dropped by half or more since our entry (a sell below
@@ -604,8 +626,11 @@ class PaperBook:
         if (self.book.get("day") or {}).get("date") != today:
             self.book["day"] = {"date": today, "start_equity": round(equity(self.book, self.cfg),
                                                                      6), "halted": False}
+            self._urgent = True
 
-    def _after_change(self, now: float, report: bool = False, changed: bool = True) -> None:
+    def _after_change(self, now: float, report: bool = False) -> None:
+        """Death and the daily loss limit after any change, the daily card when `report`, then
+        the write (`_flush`)."""
         b, cfg = self.book, self.cfg
         eq = equity(b, cfg)
         day = b.get("day") or {}
@@ -626,8 +651,7 @@ class PaperBook:
                        "00:00 UTC; exits keep running.")
         if report:
             self._maybe_report(now)
-        if changed or report:
-            self._save()
+        self._flush(now)
 
     def _maybe_report(self, now: float) -> None:
         b, cfg = self.book, self.cfg

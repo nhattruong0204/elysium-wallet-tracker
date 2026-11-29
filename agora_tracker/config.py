@@ -442,7 +442,10 @@ class PaperBookConfig:
     death_equity_usd: float = 50.0      # at or below: close everything, stop for good
     slippage: float = 0.005             # per side, on top of the pool fee
     gas_usd: float = 0.02               # per swap
-    poll_s: float = 60.0                # mark-to-market, stops, leader position check
+    # Stops, take-profit, trail and the leader position check: one Montra call per open
+    # position per poll, so at most 5 x 6 = 30 calls a minute (a 429 pauses them, bounded).
+    poll_s: float = 10.0
+    save_every_s: float = 60.0          # price marks alone are written at most this often
     quote_cache_s: float = 5.0
     life_days: float = 30.0             # renewal check: equity >= bankroll after this
 
@@ -461,6 +464,10 @@ class PaperBookConfig:
         if (self.max_open < 1 or self.max_per_leader < 1 or self.max_rank < 1
                 or not (0 < self.max_fee_pips <= 100_000)):
             raise ValueError("paper.max_open, max_rank and max_fee_pips (<= 10%) must be positive")
+        num = (int, float)
+        if not (isinstance(self.poll_s, num) and self.poll_s >= 1
+                and isinstance(self.save_every_s, num) and 0 <= self.save_every_s <= 3600):
+            raise ValueError("paper.poll_s must be at least 1 s and paper.save_every_s 0-3600 s")
 
 
 @dataclass
