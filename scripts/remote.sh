@@ -699,42 +699,94 @@ PY
     tracker_alive
     ;;
   wallet-probe)
-    # Read-only: current alert sources, the same-second wallet group, launch flippers.
+    # Read-only: paper book stop fills and row size, Montra 429s in 24 h of logs, Montra API
+    # freshness against Agora's last trade (the busiest Montra token, both polled every 3 s).
     need_docker
-    psql_admin <<'SQL_Q' 2>&1 | cut -c1-300 || true
-\pset format unaligned
-\pset fieldsep '|'
-\pset tuples_only on
-SET statement_timeout = '120s';
--- who produces trade alerts now (24 h)
-SELECT 'NOW24H', lower(payload->>'wallet'), count(*), count(DISTINCT payload->>'token'),
-       string_agg(DISTINCT coalesce(p.launchpad, '?'), ',')
-  FROM notification_outbox o LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = o.payload->>'token'
- WHERE o.created_at > now() - interval '24 hours' AND o.payload->>'type' = 'trade'
- GROUP BY 2 ORDER BY 3 DESC LIMIT 15;
-SELECT 'TOTAL24H', count(*) FROM notification_outbox WHERE created_at > now() - interval '24 hours' AND payload->>'type' = 'trade';
--- the same-second group: shared tokens and same-block buys
-WITH g(w) AS (VALUES ('0x8f8952ce273546d8db48586e20aa884adcb95945'), ('0xd8ba9e5886b7000bace2c9dbdd0be98ac77d4a28'),
-                     ('0x8bfee4f379d78955c5a42e9335af361a7e9101e3'), ('0xdd88b3e5c8000c19514b8c30a8adf83223d784ab'),
-                     ('0xb0dc4980d62543f761554427debd832919b9f7a7')),
-b AS (SELECT t.wallet, t.token, t.block_number FROM trades t JOIN g ON g.w = t.wallet
-       WHERE t.chain_id = 99901 AND t.kind = 'BUY' AND t.block_time > now() - interval '7 days')
-SELECT 'GROUP', count(DISTINCT token) AS tokens,
-       count(DISTINCT token) FILTER (WHERE token IN (SELECT token FROM b GROUP BY token HAVING count(DISTINCT wallet) >= 3)) AS shared3,
-       (SELECT count(*) FROM (SELECT token, block_number FROM b GROUP BY 1, 2 HAVING count(DISTINCT wallet) >= 3) z) AS same_block_3plus,
-       (SELECT string_agg(DISTINCT coalesce(p.launchpad, '?'), ',') FROM b JOIN token_profiles p ON p.chain_id = 99901 AND p.address = b.token)
-  FROM b;
--- launch flippers: their tokens' launchpad and their followable record
-SELECT 'FLIP', t.wallet, count(*) FILTER (WHERE t.kind = 'BUY'), count(DISTINCT t.token),
-       string_agg(DISTINCT coalesce(p.launchpad, '?'), ','),
-       (SELECT count(*) FROM notification_outbox o WHERE o.created_at > now() - interval '24 hours'
-          AND o.payload->>'type' = 'trade' AND lower(o.payload->>'wallet') = t.wallet)
-  FROM trades t LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = t.token
- WHERE t.chain_id = 99901 AND t.block_time > now() - interval '24 hours'
-   AND t.wallet IN ('0x4a9c6c5c5b5a4847de4e87375b232c9def3779ae', '0x0641315fda9935624bbb014a38b7a30e6b1e6e46',
-                    '0x88e79da7b98e7eb4b7917a5bfcc14fe399ba813c', '0xd088ff7efd364bc31f3e2e38065ad7649c609a8d')
- GROUP BY t.wallet;
-SQL_Q
+    for c in elysium-wallet-tracker elysium-ui elysium-web; do
+      docker logs --since 24h "$c" > /tmp/probe.log 2>&1 || true
+      echo "LOG|$c lines=$(wc -l < /tmp/probe.log) montra429=$(grep -c 'montra: rate limited' /tmp/probe.log) montra_unavailable=$(grep -c 'montra card for .* unavailable' /tmp/probe.log) paper_failed=$(grep -c 'paper book step failed' /tmp/probe.log)"
+      grep 'montra: rate limited' /tmp/probe.log | tail -2 | cut -c1-160 | sed "s/^/L429|$c /" || true
+    done
+    rm -f /tmp/probe.log
+    psql_admin -At -c "SELECT 'ROW|stored ' || pg_column_size(value) || ' B, text ' || length(value::text) || ' chars' FROM service_state WHERE key = 'paper:life-1'" || true
+    psql_admin -At -c "SELECT value->>'v' FROM service_state WHERE key = 'paper:life-1'" > /tmp/book.json || true
+    python3 - <<'PY_BOOK'
+import json, statistics, time
+b = json.load(open("/tmp/book.json"))
+st = b["stats"]
+print("BOOK|status=%s cash=$%.2f open=%d closed=%d W/L=%d/%d realized=$%+.2f fees=$%.2f" % (
+    b["status"], b["cash"], len(b["open"]), st["trades"], st["wins"], st["losses"], st["realized"], st["fees"]))
+for c in b["closed"]:
+    print("CLOSED|#%s %s|%s|exit/entry %+.1f%%|ret %+.1f%%|held %.0fm|closed %s" % (
+        c["id"], c["symbol"][:10], c["reason"][:34], 100 * (c["exit_px"] / c["entry_px"] - 1),
+        100 * c["ret"], (c["closed_at"] - c["opened_at"]) / 60, time.strftime("%m-%d %H:%M", time.gmtime(c["closed_at"]))))
+stops = [c for c in b["closed"] if c["reason"].startswith("stop loss")]
+if stops:
+    mv = [100 * (c["exit_px"] / c["entry_px"] - 1) for c in stops]
+    print("STOPS|n=%d price move mean %+.1f%% median %+.1f%% worst %+.1f%% | ret mean %+.1f%% | loss $%.2f" % (
+        len(stops), statistics.mean(mv), statistics.median(mv), min(mv),
+        100 * statistics.mean(c["ret"] for c in stops), sum(c["pnl"] for c in stops)))
+for t, p in b["open"].items():
+    print("OPEN|#%s %s|entry %.3g last %.3g (%+.1f%%) peak %.3g|marked %.0fs ago" % (
+        p["id"], p["symbol"][:10], p["entry_px"], p["last_px"], 100 * (p["last_px"] / p["entry_px"] - 1),
+        p["peak_px"], time.time() - p["last_px_at"]))
+PY_BOOK
+    rm -f /tmp/book.json
+    python3 - <<'PY_MONTRA' 2>&1 | cut -c1-420
+import json, time, urllib.error, urllib.request
+MONTRA, AGORA = "https://api.montramarkets.xyz", "https://api.agoradex.app"
+KEEP = ("cache-control", "age", "cf-cache-status", "x-cache", "x-vercel-cache", "server", "via",
+        "etag", "last-modified", "retry-after", "x-ratelimit-limit", "x-ratelimit-remaining",
+        "x-ratelimit-reset", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset", "ratelimit-policy")
+def get(url):
+    req = urllib.request.Request(url, headers={"user-agent": "elysium-wallet-tracker probe",
+                                               "accept": "application/json"})
+    t = time.time()
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read(), time.time() - t
+    except urllib.error.HTTPError as e:
+        return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read(), time.time() - t
+def hdr(h):
+    return json.dumps({k: v for k, v in h.items() if k in KEEP})
+code, h, body, dt = get(MONTRA + "/api/tokens?sort=volume&limit=5")
+print("MLIST|%s %.2fs %s" % (code, dt, hdr(h)))
+toks = (json.loads(body).get("tokens") or []) if code == 200 else []
+for t in toks:
+    print("MTOP|%s %s price=%s mcap=%s vol1h=%s" % (t.get("address"), t.get("symbol"), t.get("priceUsd"),
+                                                  t.get("marketCapUsd"), t.get("volume1hUsd")))
+best = max(toks, key=lambda t: float(t.get("volume1hUsd") or 0))
+addr = best["address"]
+print("MPICK|%s %s" % (addr, best.get("symbol")))
+prev_m = prev_a = None
+mchg, achg, t0, a = [], [], time.time(), {}
+for i in range(20):
+    ts = time.time() - t0
+    code, h, body, dt = get(MONTRA + "/api/tokens/" + addr)
+    m = json.loads(body) if code == 200 else {}
+    acode, ah, abody, adt = get(AGORA + "/api/tokens/" + addr + "?range=1h")
+    a = json.loads(abody) if acode == 200 else {}
+    ast = a.get("stats") or {}
+    if i == 0:
+        print("MHDR|" + hdr(h))
+        print("AHDR|" + hdr(ah))
+        print("MKEYS|" + ",".join(sorted(m)))
+        print("MLIVE|" + json.dumps(m.get("live"))[:300])
+        print("MTIME|" + json.dumps({k: m.get(k) for k in m if k.lower().endswith(("at", "time", "ts", "block"))}))
+        print("ASYNC|" + json.dumps(a.get("synced"))[:200])
+    mp, ap = m.get("priceUsd"), ast.get("price")
+    if mp != prev_m:
+        mchg.append(round(ts, 1))
+        prev_m = mp
+    if (ap, ast.get("lastTradeAt")) != prev_a:
+        achg.append(round(ts, 1))
+        prev_a = (ap, ast.get("lastTradeAt"))
+    print("POLL|t=%4.1f M %s %.2fs px=%s age=%s | A %s %.2fs px=%s lastTrade=%s trades24h=%s" % (
+        ts, code, dt, mp, h.get("age"), acode, adt, ap, ast.get("lastTradeAt"), ast.get("trades24h")))
+    time.sleep(max(0.0, 3.0 - dt - adt))
+print("SUM|montra price changed at %s s; agora price or lastTrade changed at %s s" % (mchg, achg))
+print("ACANDLES|" + json.dumps((a.get("candles") or [])[-4:]))
+PY_MONTRA
     ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
