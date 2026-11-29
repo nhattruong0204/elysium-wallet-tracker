@@ -791,110 +791,7 @@ def senders(txs):
     return got
 
 
-# ---------------------------------------------------------------- A. Yutori HYPE flows
-out("SWAP_TOPIC", SWAP)
-blocks_per_min = 7.9 * 60
-end = LAUNCH_BLOCK + int(6 * 60 * blocks_per_min)            # first ~6 hours
-sw = getlogs({"address": PM, "topics": [SWAP, POOL_ID]}, LAUNCH_BLOCK, end)
-out("SWAPS_6H", len(sw))
-rows = []
-for lg in sw:
-    d = lg["data"][2:]
-    words = [d[i:i + 64] for i in range(0, len(d), 64)]
-    a0, a1 = s128(words[0]) / 1e18, s128(words[1]) / 1e18
-    rows.append((int(lg["blockNumber"], 16), int(lg["logIndex"], 16), lg["transactionHash"], a0, a1))
-rows.sort()
-first = rows[0] if rows else None
-out("FIRST_SWAP", first)
-snd = senders([r[2] for r in rows])
-tree = set(TREE)
-# orientation: the launch tx is a buy of YTR paid in HYPE
-launch_rows = [r for r in rows if r[0] == LAUNCH_BLOCK]
-out("LAUNCH_SWAPS", [(round(r[3], 4), round(r[4] / 1e7, 3)) for r in launch_rows])
-buy_sign = 1 if sum(r[4] for r in launch_rows) > 0 else -1       # sign of YTR delta on a buy
-
-
-def hype_in(r):            # HYPE paid by the swapper on a buy (>0), received on a sell (<0)
-    return -r[3] * buy_sign if buy_sign == 1 else r[3]
-
-
-per = collections.defaultdict(lambda: {"in": 0.0, "out": 0.0, "n": 0})
-by_window = collections.defaultdict(lambda: {"vol": 0.0, "tree_vol": 0.0, "n": 0, "tree_n": 0})
-for r in rows:
-    w = snd.get(r[2], "")
-    h = hype_in(r)
-    p = per[w]
-    p["n"] += 1
-    if h > 0:
-        p["in"] += h
-    else:
-        p["out"] += -h
-    mins = (r[0] - LAUNCH_BLOCK) / blocks_per_min
-    k = "0-5m" if mins < 5 else "5-30m" if mins < 30 else "30-120m" if mins < 120 else "2-6h"
-    by_window[k]["vol"] += abs(h)
-    by_window[k]["n"] += 1
-    if w in tree:
-        by_window[k]["tree_vol"] += abs(h)
-        by_window[k]["tree_n"] += 1
-for k in ("0-5m", "5-30m", "30-120m", "2-6h"):
-    v = by_window[k]
-    out("WINDOW", k, f"swaps={v['n']} vol={v['vol']:.1f}H tree_swaps={v['tree_n']} tree_vol={v['tree_vol']:.1f}H"
-                     f" ({100 * v['tree_vol'] / max(v['vol'], 1e-9):.0f}%)")
-t_in = sum(per[w]["in"] for w in tree)
-t_out = sum(per[w]["out"] for w in tree)
-out("TREE_HYPE", f"paid {t_in:.2f}H received {t_out:.2f}H net {t_out - t_in:+.2f}H over {sum(per[w]['n'] for w in tree)} swaps (first 6 h)")
-for w in sorted(tree, key=lambda w: -(per[w]["out"] - per[w]["in"]))[:24]:
-    if per[w]["n"]:
-        out("TREEW", w, f"in={per[w]['in']:.2f}H out={per[w]['out']:.2f}H net={per[w]['out'] - per[w]['in']:+.2f}H swaps={per[w]['n']}")
-nonzero = [(w, p) for w, p in per.items() if w and w not in tree]
-first30 = collections.defaultdict(float)
-for r in rows:
-    if (r[0] - LAUNCH_BLOCK) / blocks_per_min < 30 and hype_in(r) > 0:
-        first30[snd.get(r[2], "")] += hype_in(r)
-out("OUTSIDE_BUYERS_30M", len([w for w in first30 if w not in tree]),
-    f"paid {sum(v for w, v in first30.items() if w not in tree):.1f}H")
-for w, v in sorted(((w, v) for w, v in first30.items() if w not in tree), key=lambda kv: -kv[1])[:12]:
-    out("BUYER30", w, f"{v:.2f}H", f"net6h={per[w]['out'] - per[w]['in']:+.2f}H", "muted" if w in MUTED else "")
-# the dev's wallets
-for a in (CREATOR, FEE_RECIPIENT, HOLDER_39):
-    try:
-        nonce = int(rpc.call("eth_getTransactionCount", [a, "latest"]), 16)
-        bal = int(rpc.call("eth_getBalance", [a, "latest"]), 16) / 1e18
-    except Exception as ex:  # noqa: BLE001
-        nonce, bal = "?", str(ex)[:40]
-    out("WALLET", a, f"nonce={nonce}", f"balance={bal}")
-xfer = getlogs({"address": T, "topics": [TRANSFER]}, LAUNCH_BLOCK, end)
-for lg in xfer:
-    f, t_ = "0x" + lg["topics"][1][-40:], "0x" + lg["topics"][2][-40:]
-    if CREATOR in (f, t_) or HOLDER_39 in (f, t_):
-        out("DEVXFER", f"+{(int(lg['blockNumber'], 16) - LAUNCH_BLOCK) / blocks_per_min:.1f}m", f[:10], "->", t_[:10],
-            f"{int(lg['data'], 16) / 1e25:.3f}%")
-# website
-try:
-    r = http.get("https://yutori.trade/", timeout=15)
-    html = r.text
-    title = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
-    desc = re.search(r'<meta[^>]+name="description"[^>]+content="([^"]*)"', html, re.I)
-    links = sorted(set(re.findall(r'href="(https?://[^"#]+)"', html)))
-    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", html, flags=re.S | re.I)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    out("WEB", r.status_code, f"bytes={len(html)}", "title=", (title.group(1).strip() if title else "")[:100])
-    out("WEBDESC", (desc.group(1) if desc else "")[:200])
-    out("WEBLINKS", [x for x in links if not re.search(r"fonts|googleapis|gstatic|cdn", x)][:25])
-    out("WEBTEXT", text[:700])
-    for path in ("/docs", "/app", "/team", "/about"):
-        try:
-            rr = http.get("https://yutori.trade" + path, timeout=10, allow_redirects=True)
-            tt = re.search(r"<title[^>]*>(.*?)</title>", rr.text, re.S | re.I)
-            out("WEBPATH", path, rr.status_code, rr.url[:80], (tt.group(1).strip() if tt else "")[:80], f"bytes={len(rr.text)}")
-        except Exception as ex:  # noqa: BLE001
-            out("WEBPATH", path, "err", str(ex)[:60])
-except Exception as ex:  # noqa: BLE001
-    out("WEB", "err", str(ex)[:100])
-out("PART_A_DONE", f"{time.time() - T0:.0f}s")
-
-# ---------------------------------------------------------------- B. clean Montra runner study
+# ---------------------------------------------------------------- B. clean Montra runner study (HYPE quote)
 HUSD = q("SELECT hype_usd::float AS u FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1")[0]["u"]
 study = q("""
 WITH r AS (SELECT date_trunc('hour', observed_at) AS h, avg(hype_usd)::float AS u FROM hype_usd_rates
@@ -947,6 +844,7 @@ for s in study:
     s["antisnipe"] = bool(pool.get("earlyBuyFeeStartPips"))
     s["creator"] = mc.get("creator")
     s["mcap_now"] = float(mc.get("marketCapUsd") or 0)
+    s["quote"] = ((mc.get("quote") or {}).get("symbol") or "?").upper()
     s["grad_min"] = (((mc.get("graduation") or {}).get("graduatedAt") or 0) / 1000 - launch) / 60 if (mc.get("graduation") or {}).get("graduatedAt") else None
     lb = mc.get("launchBlock")
     s["bundle"] = None
@@ -967,8 +865,9 @@ for s in study:
         except Exception:  # noqa: BLE001
             pass
     time.sleep(0.08)
-real = [s for s in study if (s["holders"] or 0) >= 100]
-out("MREAL", len(real), "with 100+ holders now")
+out("QUOTES", collections.Counter(s.get("quote") for s in study).most_common())
+real = [s for s in study if (s["holders"] or 0) >= 100 and s.get("quote") == "HYPE"]
+out("MREAL", len(real), "HYPE-quoted with 100+ holders now")
 
 
 def peak(s):
@@ -1008,7 +907,10 @@ odds("indep>=2", [s for s in real if len(s["indep"]) >= 2])
 odds("indep=0", [s for s in real if not s["indep"]])
 odds("X+web+indep>=2", [s for s in real if s["x"] and s["web"] and len(s["indep"]) >= 2])
 odds("X+web+bundle<20%", [s for s in real if s["x"] and s["web"] and s["bundle"] is not None and s["bundle"] < 20])
-for s in sorted(real, key=lambda s: -peak(s))[:30]:
+odds("bundle>=20% & fee<=1%", [s for s in real if s["bundle"] is not None and s["bundle"] >= 20 and s["fee"] and int(s["fee"]) <= 10000])
+odds("fee<=1% & X+web", [s for s in real if s["fee"] and int(s["fee"]) <= 10000 and s["x"] and s["web"]])
+odds("fee<=1% & X+web & age50>=30m", [s for s in real if s["fee"] and int(s["fee"]) <= 10000 and s["x"] and s["web"] and s["age50"] >= 30])
+for s in sorted(real, key=lambda s: -peak(s))[:40]:
     out("MRUN", s["token"], (s["symbol"] or "")[:12], f"peak3=${peak(s):,.0f}", f"now=${s['mcap_now']:,.0f}",
         f"holders={s['holders']}", f"age50={s['age50']:.0f}m", f"to100K={(s['t100'] - (s['launch'] or s['t50'])) / 3600:.1f}h" if s["t100"] else "",
         f"bundle={s['bundle']:.1f}%/{s.get('bundle_wallets')}w" if s["bundle"] is not None else "bundle=?",
