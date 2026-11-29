@@ -699,28 +699,42 @@ PY
     tracker_alive
     ;;
   wallet-probe)
-    # Read-only post-deploy check: installed RPC list, tracker RPC/paper log lines, paper book, alerts, website.
+    # Read-only: website pages incl. a token page, public health, paper book ledger, table statistics.
     need_docker
-    sed -n '/^ *rpc_urls:/,/^ *chain_id:/p' config/config.yaml | grep -oE 'https://[^ /]+' | sed 's#https://##; s/^/CFG|rpc /' || true
-    grep -c "thekleos" config/config.yaml | sed 's/^/CFG|thekleos mentions in installed config: /' || true
-    docker logs --since 15m elysium-wallet-tracker 2>&1 | grep -iE "rpc|paper|head|chain" | grep -v "api.telegram.org" | head -14 | cut -c1-200 | sed 's/^/TLOG|/' || true
-    docker logs --since 15m elysium-ui 2>&1 | grep -iE "rpc|unreachable|collector:" | tail -4 | cut -c1-200 | sed 's/^/ULOG|/' || true
-    psql_admin -At -c "SELECT 'BOOK|' || (value->>'v') FROM service_state WHERE key = 'paper:life-1'" | python3 -c "
-import json, sys
-for line in sys.stdin:
-    if not line.startswith('BOOK|'): continue
-    b = json.loads(line[5:]); st = b['stats']
-    print('BOOK|status=%s cash=%.2f open=%d trades=%d seq=%s created=%s skipped=%s' % (b['status'], b['cash'], len(b['open']), st['trades'], b['seq'], b['created_at'], json.dumps(st.get('skipped'))))
-" || true
-    psql_admin -At -F'|' -c "SELECT 'OUT', status, count(*), max(sent_at) FROM notification_outbox WHERE created_at > now() - interval '15 minutes' GROUP BY status" || true
-    psql_admin -At -F'|' -c "SELECT 'SNAP', source, count(*), max(captured_at) FROM token_market_snapshots WHERE captured_at > now() - interval '15 minutes' GROUP BY source" || true
-    for path in "/" "/api/v1/overview" "/consensus" "/activity" "/api/v1/activity?range=24h&limit=50"; do
-      curl -s -o /tmp/pg.html -m 40 -w "WEB|$path %{http_code} %{time_total}s\n" "http://127.0.0.1:8100$path" || echo "WEB|$path curl failed"
+    T=$(psql_admin -At -c "SELECT token FROM trades WHERE chain_id = 99901 AND kind = 'BUY' AND block_time > now() - interval '1 day' GROUP BY token ORDER BY count(*) DESC LIMIT 1")
+    for path in /healthz / "/?range=7d" /tokens /smart-money /consensus /activity /api/v1/overview /api/v1/tokens "/tokens/$T?range=7d"; do
+      out=$(curl -s -o /tmp/pg.html -w '%{http_code} %{time_total}s' -m 40 "http://127.0.0.1:8100$path" || echo "000")
+      echo "WEB|${path%%0x*}... $out thekleos=$(grep -c thekleos /tmp/pg.html 2>/dev/null)"
     done
-    T=$(psql_admin -At -c "SELECT token FROM trades WHERE chain_id = 99901 AND kind = 'BUY' ORDER BY id DESC LIMIT 1")
-    curl -s -m 40 "http://127.0.0.1:8100/token/$T" -o /tmp/tok.html -w "WEB|/token/<recent> %{http_code} %{time_total}s\n" || true
-    echo "WEB|token page thekleos links: $(grep -c 'thekleos' /tmp/tok.html 2>/dev/null)"
-    rm -f /tmp/pg.html /tmp/tok.html
+    rm -f /tmp/pg.html
+    curl -s -m 20 http://127.0.0.1:8100/api/v1/health | python3 -c 'import json,sys; d=json.load(sys.stdin).get("health", {}); print("HEALTH|status:", d.get("status"), "| reasons:", d.get("reasons")); print("HEALTH|checks:", [(c.get("name"), c.get("state")) for c in d.get("checks", [])][:12])' 2>&1 | cut -c1-400 || true
+    psql_admin -At -F'|' -c "SELECT 'STAT', relname, n_mod_since_analyze, last_analyze, last_autoanalyze FROM pg_stat_user_tables WHERE relname IN ('trades', 'token_market_snapshots')" || true
+    psql_admin -At -c "SELECT value->>'v' FROM service_state WHERE key = 'paper:life-1'" > /tmp/book.json || true
+    python3 - <<'PY_BOOK'
+import json, time
+b = json.load(open("/tmp/book.json"))
+st = b["stats"]; cash = b["cash"]
+def liq(p):
+    g = p["tokens"] * p["last_px"] * (1 - 0.005)
+    return max(0.0, g * (1 - p["pool_fee"]) - 0.02)
+eq = cash + sum(liq(p) for p in b["open"].values())
+print("LEDGER|status=%s equity=$%.2f cash=$%.2f open=%d closed=%d W/L=%d/%d realized=$%+.2f fees=$%.2f created=%s" % (
+    b["status"], eq, cash, len(b["open"]), st["trades"], st["wins"], st["losses"], st["realized"], st["fees"],
+    time.strftime("%m-%d %H:%M", time.gmtime(b["created_at"]))))
+for c in b["closed"]:
+    print("CLOSED|#%s %s|rank %s|%s -> %s|cost $%.2f|pnl $%+.2f (%+.1f%%)|held %.0fm|%s" % (
+        c["id"], c["symbol"][:12], c["rank"], time.strftime("%m-%d %H:%M", time.gmtime(c["opened_at"])),
+        time.strftime("%H:%M", time.gmtime(c["closed_at"])), c["cost"], c["pnl"], 100 * c["ret"],
+        (c["closed_at"] - c["opened_at"]) / 60, c["reason"][:40]))
+for t, p in b["open"].items():
+    v = liq(p)
+    print("OPEN|#%s %s|rank %s|opened %s|cost $%.2f|now $%.2f (%+.1f%%)|entry %.3g last %.3g peak %.3g|tp_done=%s" % (
+        p["id"], p["symbol"][:12], p["rank"], time.strftime("%m-%d %H:%M", time.gmtime(p["opened_at"])), p["cost"], v,
+        100 * ((v + p["realized"]) / p["cost"] - 1), p["entry_px"], p["last_px"], p["peak_px"], p["tp_done"]))
+print("SKIPS|" + json.dumps(st.get("skipped")))
+print("DAY|" + json.dumps(b.get("day")))
+PY_BOOK
+    rm -f /tmp/book.json
     ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
