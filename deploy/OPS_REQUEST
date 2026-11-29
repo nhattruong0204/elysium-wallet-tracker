@@ -1,2 +1,2 @@
-action=consensus-restart
-# same image as the rest (7fdcb6e) 2026-11-29T03:10Z
+action=wallet-probe
+# post-deploy check 2026-11-29T03:15Z
