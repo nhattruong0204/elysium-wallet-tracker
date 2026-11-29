@@ -11,7 +11,7 @@ chain:
   #   rpc-live.elyspump.com    ElysPump: 502s, flapping (skipped by the head check)
   # Not usable: rpc-live.boxa.club ("verified RPC service temporarily unavailable"),
   # elysium-rpc.publicnode.com (refuses address-less log searches), elysium.drpc.org (free
-  # tier rejects our log searches and batches), rpc.eleos.fun (down), rpc.thekleos.xyz (old
+  # tier rejects our log searches and batches), rpc.eleos.fun (Eleos shut down 2026-11-29), rpc.thekleos.xyz (old
   # Kleos address). Kinetiq asks production traffic to use a provider (Alchemy); a keyed
   # endpoint needs a secret, not this file.
   rpc_urls:
