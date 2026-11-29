@@ -26,16 +26,19 @@ def test_env_list_is_normalised_and_blocked_wins(monkeypatch):
     assert cfg.tracking.muted_wallets == [w(1)] and cfg.tracking.blocked_wallets == [w(2)]
 
 
-def test_compose_mutes_nobody_and_keeps_following_the_trading_cohort():
+def test_compose_mutes_only_the_eleos_flippers_and_keeps_following_the_trading_cohort():
     """Owner decision 2026-11-12: transfer-only groups are blocked; the cohort that really
-    buys and sells (cohort 2) is followed as usual, neither blocked nor muted."""
+    buys and sells (cohort 2) is followed as usual, neither blocked nor muted. 2026-11-29: the
+    32 Eleos launch flippers are muted on the tracker, web and consensus-alerts (one anchor)."""
     svc = yaml.safe_load(open("docker-compose.yml"))["services"]
-    assert all("TRACKING_MUTED_WALLETS" not in (s.get("environment") or {})
-               for s in svc.values())
+    has = {n for n, s in svc.items() if "TRACKING_MUTED_WALLETS" in (s.get("environment") or {})}
+    assert has == {"tracker", "web", "consensus-alerts"}
+    muted = svc["tracker"]["environment"]["TRACKING_MUTED_WALLETS"].split()
+    assert len(muted) == 32
     blocked = svc["tracker"]["environment"]["TRACKING_BLOCKED_WALLETS"].split()
     cohort2 = ["0x5732b9e35e5c5bc4889bbafce634545247601c9d",
                "0xd8ba9e5886b7000bace2c9dbdd0be98ac77d4a28"]
-    assert not set(cohort2) & set(blocked)
+    assert not set(cohort2) & set(blocked) and not set(cohort2) & set(muted)
     assert "0x0a90d9d0d0c76c5fe79faa6f6de4105fd3e68c79" in blocked     # cohort 1 stays blocked
 
 
