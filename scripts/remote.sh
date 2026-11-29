@@ -699,42 +699,58 @@ PY
     tracker_alive
     ;;
   wallet-probe)
-    # Read-only: website pages incl. a token page, public health, paper book ledger, table statistics.
+    # Read-only: wallets whose buys land within minutes of a token's launch (launch sprayers).
     need_docker
-    T=$(psql_admin -At -c "SELECT token FROM trades WHERE chain_id = 99901 AND kind = 'BUY' AND block_time > now() - interval '1 day' GROUP BY token ORDER BY count(*) DESC LIMIT 1")
-    for path in /healthz / "/?range=7d" /tokens /smart-money /consensus /activity /api/v1/overview /api/v1/tokens "/tokens/$T?range=7d"; do
-      out=$(curl -s -o /tmp/pg.html -w '%{http_code} %{time_total}s' -m 40 "http://127.0.0.1:8100$path" || echo "000")
-      echo "WEB|${path%%0x*}... $out thekleos=$(grep -c thekleos /tmp/pg.html 2>/dev/null)"
-    done
-    rm -f /tmp/pg.html
-    curl -s -m 20 http://127.0.0.1:8100/api/v1/health | python3 -c 'import json,sys; d=json.load(sys.stdin).get("health", {}); print("HEALTH|status:", d.get("status"), "| reasons:", d.get("reasons")); print("HEALTH|checks:", [(c.get("name"), c.get("state")) for c in d.get("checks", [])][:12])' 2>&1 | cut -c1-400 || true
-    psql_admin -At -F'|' -c "SELECT 'STAT', relname, n_mod_since_analyze, last_analyze, last_autoanalyze FROM pg_stat_user_tables WHERE relname IN ('trades', 'token_market_snapshots')" || true
-    psql_admin -At -c "SELECT value->>'v' FROM service_state WHERE key = 'paper:life-1'" > /tmp/book.json || true
-    python3 - <<'PY_BOOK'
-import json, time
-b = json.load(open("/tmp/book.json"))
-st = b["stats"]; cash = b["cash"]
-def liq(p):
-    g = p["tokens"] * p["last_px"] * (1 - 0.005)
-    return max(0.0, g * (1 - p["pool_fee"]) - 0.02)
-eq = cash + sum(liq(p) for p in b["open"].values())
-print("LEDGER|status=%s equity=$%.2f cash=$%.2f open=%d closed=%d W/L=%d/%d realized=$%+.2f fees=$%.2f created=%s" % (
-    b["status"], eq, cash, len(b["open"]), st["trades"], st["wins"], st["losses"], st["realized"], st["fees"],
-    time.strftime("%m-%d %H:%M", time.gmtime(b["created_at"]))))
-for c in b["closed"]:
-    print("CLOSED|#%s %s|rank %s|%s -> %s|cost $%.2f|pnl $%+.2f (%+.1f%%)|held %.0fm|%s" % (
-        c["id"], c["symbol"][:12], c["rank"], time.strftime("%m-%d %H:%M", time.gmtime(c["opened_at"])),
-        time.strftime("%H:%M", time.gmtime(c["closed_at"])), c["cost"], c["pnl"], 100 * c["ret"],
-        (c["closed_at"] - c["opened_at"]) / 60, c["reason"][:40]))
-for t, p in b["open"].items():
-    v = liq(p)
-    print("OPEN|#%s %s|rank %s|opened %s|cost $%.2f|now $%.2f (%+.1f%%)|entry %.3g last %.3g peak %.3g|tp_done=%s" % (
-        p["id"], p["symbol"][:12], p["rank"], time.strftime("%m-%d %H:%M", time.gmtime(p["opened_at"])), p["cost"], v,
-        100 * ((v + p["realized"]) / p["cost"] - 1), p["entry_px"], p["last_px"], p["peak_px"], p["tp_done"]))
-print("SKIPS|" + json.dumps(st.get("skipped")))
-print("DAY|" + json.dumps(b.get("day")))
-PY_BOOK
-    rm -f /tmp/book.json
+    psql_admin <<'SQL_Q' 2>&1 | cut -c1-330 || true
+\pset format unaligned
+\pset fieldsep '|'
+\pset tuples_only on
+SET statement_timeout = '120s';
+SELECT 'TARGET', wallet, count(*) FROM trades WHERE chain_id = 99901 AND wallet LIKE '0x4a9c%79ae' GROUP BY wallet;
+WITH b AS (
+  SELECT t.wallet, t.token, t.block_time, t.hype_wei, p.launched_at, p.launchpad
+    FROM trades t LEFT JOIN token_profiles p ON p.chain_id = t.chain_id AND p.address = t.token
+   WHERE t.chain_id = 99901 AND t.kind = 'BUY' AND t.confidence = 'high'
+     AND t.block_time > now() - interval '7 days'),
+w AS (
+  SELECT wallet, count(*) AS buys, count(DISTINCT token) AS toks,
+         count(*) FILTER (WHERE launched_at IS NOT NULL AND block_time >= launched_at
+                          AND block_time - launched_at < interval '5 minutes') AS launch_buys,
+         count(*) FILTER (WHERE launchpad = 'eleos') AS eleos_buys,
+         percentile_cont(0.5) WITHIN GROUP (ORDER BY hype_wei / 1e18) AS med_hype,
+         max(block_time) AS last_buy
+    FROM b GROUP BY wallet HAVING count(*) >= 6),
+r AS (
+  SELECT r.wallet, sum(r.pnl_wei) / 1e18 AS pnl30, count(*) AS closes, count(*) FILTER (WHERE r.pnl_wei > 0) AS wins
+    FROM realized_pnl r JOIN trades t ON t.id = r.trade_id
+   WHERE r.chain_id = 99901 AND r.status = 'measured' AND t.block_time > now() - interval '30 days'
+   GROUP BY r.wallet),
+fl AS (
+  SELECT x.wallet, percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM x.fs - x.fb) / 60) AS med_hold_min,
+         count(*) FILTER (WHERE x.fs IS NULL) AS never_sold, count(*) AS positions
+    FROM (SELECT b2.wallet, b2.token, min(b2.block_time) AS fb,
+                 (SELECT min(s.block_time) FROM trades s WHERE s.chain_id = 99901 AND s.wallet = b2.wallet
+                    AND s.token = b2.token AND s.kind = 'SELL' AND s.block_time > min(b2.block_time)) AS fs
+            FROM b b2 GROUP BY b2.wallet, b2.token) x
+   GROUP BY x.wallet),
+lb AS (
+  SELECT e.address, e.rank FROM leaderboard_snapshot_entries e
+   WHERE e.snapshot_id = (SELECT id FROM leaderboard_snapshots WHERE status IN ('ok', 'imported') ORDER BY captured_at DESC LIMIT 1)),
+al AS (
+  SELECT lower(payload->>'wallet') AS wallet, count(*) AS alerts
+    FROM notification_outbox WHERE created_at > now() - interval '7 days' AND payload->>'type' = 'trade'
+   GROUP BY 1)
+SELECT 'SPRAY', w.wallet, w.buys, w.toks, round(100.0 * w.launch_buys / w.buys) AS pct_launch5m,
+       round(100.0 * w.eleos_buys / w.buys) AS pct_eleos, round(w.med_hype::numeric, 1) AS med_hype,
+       coalesce(round(r.pnl30::numeric, 1), 0) AS pnl30, coalesce(r.wins, 0) || '/' || coalesce(r.closes, 0) AS wins,
+       coalesce(round(fl.med_hold_min::numeric, 1)::text, '-') AS med_hold_min, fl.never_sold || '/' || fl.positions AS unsold,
+       coalesce(lb.rank::text, '-') AS agora_rank, coalesce(al.alerts, 0) AS alerts7d, w.last_buy
+  FROM w LEFT JOIN r USING (wallet) LEFT JOIN fl USING (wallet) LEFT JOIN lb ON lb.address = w.wallet
+  LEFT JOIN al ON al.wallet = w.wallet
+ WHERE w.launch_buys >= 0.5 * w.buys
+ ORDER BY w.launch_buys DESC LIMIT 40;
+SELECT 'ALERTS7D', count(*) FROM notification_outbox WHERE created_at > now() - interval '7 days' AND payload->>'type' = 'trade';
+SQL_Q
     ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
