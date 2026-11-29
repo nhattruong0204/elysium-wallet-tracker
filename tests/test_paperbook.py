@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import queue
+import threading
 
 import pytest
 from test_tracker import TOKEN, W1, W2, W3, build, chain, run_all  # noqa: F401
@@ -61,13 +63,14 @@ def payload(kind="BUY", wallet=LEADER, rank=4, hype=10.0, tokens=6_000_000.0, ts
 
 class FakeStore:
     def __init__(self):
-        self.kv, self.cards, self.qty = {}, [], {}
+        self.kv, self.cards, self.qty, self.writes = {}, [], {}, 0
 
     def get_kv(self, k):
         return self.kv.get(k)
 
     def set_kv(self, k, v):
         self.kv[k] = v
+        self.writes += 1
 
     def enqueue_now(self, key, text, severity="info", payload=None):
         assert key not in {c[0] for c in self.cards}, f"duplicate card key {key}"
@@ -358,6 +361,87 @@ def test_skips_are_counted_for_the_daily_report():
     book.handle(payload())
     assert book.book["stats"]["skipped"] == {"market cap under": 1}
     assert TOK not in book.book["open"]
+
+
+# --- polling cadence and writes -------------------------------------------------------------
+def stored(store, name="life-1"):
+    return json.loads(store.kv[f"paper:{name}"])
+
+
+def test_positions_are_checked_every_10_s_and_marks_written_once_a_minute():
+    assert CFG.poll_s == 10 and CFG.save_every_s == 60
+    book, store, montra, clock = make()
+    montra.d[TOK] = detail(price=0.000105)
+    book.handle(payload())
+    assert stored(store)["open"][TOK]["cost"] == 10.0      # an entry is written at once
+    writes = store.writes
+    for i in range(1, 6):                                  # 10-50 s: marks in memory only
+        clock.t += 10
+        montra.d[TOK] = detail(price=0.000105 * (1 - 0.01 * i))
+        book.poll()
+    assert store.writes == writes
+    assert book.book["open"][TOK]["last_px"] == pytest.approx(0.000105 * 0.95)
+    clock.t += 10                                          # 60 s: the marks are written
+    montra.d[TOK] = detail(price=0.0001)
+    book.poll()
+    assert store.writes == writes + 1 and stored(store)["open"][TOK]["last_px"] == 0.0001
+    clock.t += 10                                          # 70 s: -38% hits the stop, written
+    montra.d[TOK] = detail(price=0.000065)
+    book.poll()
+    assert store.writes == writes + 2 and TOK not in stored(store)["open"]
+    closed = stored(store)["closed"][-1]
+    assert closed["reason"].startswith("stop loss") and closed["exit_px"] == 0.000065
+
+
+def test_a_card_is_written_with_its_seq_at_once_so_a_restart_never_repeats_it():
+    book, store, montra, clock = make()
+    montra.d[TOK] = detail(price=0.000105)
+    book.handle(payload())
+    book.poll()                                            # first local day: no daily card
+    clock.t = T0 + 7 * 3600 - 5     # 23:59:55 in Ho Chi Minh City, 16:59:55 UTC
+    book.poll()                                            # marks due: written
+    writes = store.writes
+    clock.t += 10                   # local midnight; the UTC day does not roll
+    book.poll()
+    assert kinds(store)[-1] == "daily" and store.writes == writes + 1
+    assert stored(store)["seq"] == len(store.cards)
+    again, *_ = make(store=store, montra=montra, clock=clock)   # a restart a second later
+    clock.t += 1
+    again.poll()                    # FakeStore rejects a repeated key; no second daily card
+    assert kinds(store).count("daily") == 1
+
+
+def test_the_next_poll_counts_from_the_end_of_a_slow_poll(monkeypatch):
+    """A slow or failing Montra must not turn the loop into back-to-back polls that starve
+    the signal queue."""
+    import agora_tracker.paperbook as pb
+    book, *_ = make()
+    mono, polls, stop = [1000.0], [], threading.Event()
+    monkeypatch.setattr(pb.time, "monotonic", lambda: mono[0])
+
+    def slow_failing_poll():
+        polls.append(mono[0])
+        mono[0] += 25.0                                    # five 5 s Montra answers
+        raise RuntimeError("montra down")
+    monkeypatch.setattr(book, "poll", slow_failing_poll)
+    waits = iter(range(60))
+
+    class IdleQueue:
+        def get(self, timeout):
+            mono[0] += 1.0                                 # one idle second per wait
+            if next(waits, None) is None:
+                stop.set()
+            raise queue.Empty
+    book.q = IdleQueue()
+    book.run(stop)
+    gaps = [b - a for a, b in zip(polls, polls[1:], strict=False)]
+    assert len(gaps) >= 2 and min(gaps) >= 25 + CFG.poll_s
+
+
+def test_poll_and_save_intervals_are_validated():
+    for bad in ({"poll_s": 0}, {"poll_s": "10"}, {"save_every_s": -1}, {"save_every_s": 7200}):
+        with pytest.raises(ValueError, match="poll_s"):
+            PaperBookConfig(**bad)
 
 
 # --- wiring ---------------------------------------------------------------------------------

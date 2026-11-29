@@ -115,6 +115,7 @@ paper:                         # PAPER copy-trading book (agora_tracker/paperboo
   max_fee_pips: 20000            # pools charging at most 2% per swap
   stop_loss: 0.35
   death_equity_usd: 50
+  poll_s: 10                     # stops and exits checked every 10 s (one Montra call per open position)
 
 telegram:
   bot_token_env: TG_BOT_TOKEN
