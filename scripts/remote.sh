@@ -1127,7 +1127,7 @@ for w, n in hits.most_common(25):
         f"rank={rank.get(w)}", "muted" if w in MUTED else "")
 out("DONE", f"{time.time() - T0:.0f}s")
 PY_YUTORI
-    timeout 1500 docker compose run -T --rm --no-deps -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-420 || true
+    timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-420 || true
     rm -rf /tmp/elysium-probe
     ;;
   ui-smoke)
