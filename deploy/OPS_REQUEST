@@ -1,2 +1,2 @@
-action=wallet-probe
-# rpc check (Kleos shutdown) 2026-11-29T01:40Z
+action=deploy
+# PRs #146 #148 #149: RPC off Kleos, Kleos links 2026-11-29T02:55Z

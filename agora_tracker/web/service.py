@@ -50,7 +50,8 @@ SM_LABELS = {
     "traders-realized": "Leaders (measured PnL)", "traders-active": "Most active",
     "traders-consistent": "Most consistent", "traders-movers": "Rank movers"}
 
-PROVIDERS = (("thekleos", "Kleos"), ("boxa", "BOXA"), ("elyspump", "ElysPump"))
+PROVIDERS = (("kinetiq", "Kinetiq"), ("agoradex", "Agora"), ("thekleos", "Kleos"), ("boxa", "BOXA"),
+             ("elyspump", "ElysPump"))
 
 
 log = logging.getLogger(__name__)

@@ -1,14 +1,23 @@
 # Production config, shipped to the VPS by the deploy workflow (edit via PR). No secrets here.
 
 chain:
-  # Read-only RPCs, tried in order with failover (benchmarked 2026-11-02, see issue #30).
-  # Use "latest state" nodes only. rpc.boxa.club is BOXA's *batch-confirmed* node, hours
-  # behind the live head, and would delay alerts; the head-lag guard would skip it anyway.
-  # After Nov 9 add Kinetiq's official RPC. Every node you use sees your VPS's IP.
+  # Read-only RPCs, tried in order with failover. Use "latest state" nodes only; every node
+  # you use sees your VPS's IP. Re-checked from the VPS 2026-11-29 after Kleos announced its
+  # shutdown (2026-11-28): chain id, latency, an unfiltered 1,000-block Transfer search, a
+  # 50-wallet x 2,000-block filtered search, history back to 11-03 and a 10-call batch.
+  #   rpc.elysium.kinetiq.xyz  Kinetiq's official public RPC: all checks pass, 198 ms
+  #   rpc.agoradex.app         Agora: all checks pass, 287 ms, best head
+  #   rpc.thekleos.pro         Kleos: passes, 711 ms, rate-limits log searches; shutting down
+  #   rpc-live.elyspump.com    ElysPump: 502s, flapping (skipped by the head check)
+  # Not usable: rpc-live.boxa.club ("verified RPC service temporarily unavailable"),
+  # elysium-rpc.publicnode.com (refuses address-less log searches), elysium.drpc.org (free
+  # tier rejects our log searches and batches), rpc.eleos.fun (down), rpc.thekleos.xyz (old
+  # Kleos address). Kinetiq asks production traffic to use a provider (Alchemy); a keyed
+  # endpoint needs a secret, not this file.
   rpc_urls:
-    - https://rpc.thekleos.pro/rpc        # Kleos (new address, moved off the wallet blocklist 2026-11-03)
-    - https://rpc.thekleos.xyz/rpc        # Kleos (old address; remove once it stops answering)
-    - https://rpc-live.boxa.club          # BOXA (batches capped at 20; learned automatically)
+    - https://rpc.elysium.kinetiq.xyz     # Kinetiq (official public RPC, Conduit)
+    - https://rpc.agoradex.app            # Agora
+    - https://rpc.thekleos.pro/rpc        # Kleos: shutdown announced 2026-11-28; remove once it stops answering
     - https://rpc-live.elyspump.com       # ElysPump
   chain_id: 99901              # Elysium mainnet. The tracker refuses to run on a mismatch.
   poll_interval_s: 5           # live nodes produce blocks continuously (~1s)
@@ -18,7 +27,7 @@ chain:
   wallet_chunk: 50             # addresses per eth_getLogs OR-list (BOXA allows <100: learned automatically)
   scan_mode: auto              # filtered | full | auto: see docs/OPERATIONS.md (Wallet universe and scan cost)
   full_scan_above_calls: 2     # auto: one unfiltered Transfer query per range once filtering would need more calls than this
-  full_scan_max_span: 1000     # Kleos limits unfiltered log searches to 1,000 blocks
+  full_scan_max_span: 1000     # unfiltered log searches per call; 1,000 blocks passes on every node above
   full_scan_max_logs_per_block: 25   # busier than this (mainnet launch?): wallet filters for 10 min, then retest
   min_block_range: 50          # floor when a node rejects a range and the span is halved
   rpc_batch_size: 50           # upper bound; smaller per-node limits are learned
@@ -77,7 +86,6 @@ alerts:
 links:                         # every alert detail links here (formats verified 2026-11-02)
   explorer: https://elyscan.live
   agora: https://www.agoradex.app
-  kleos: https://www.thekleos.pro
   boxa: https://boxa.club
   elyspump: https://elysp.com
 

@@ -137,8 +137,9 @@ class Links:
         return f"{self.c.explorer}/address/{a}"
 
     def token(self, a: str) -> dict[str, str]:
+        # Kleos's site closed on 2026-11-28: no link to it any more
         return {"Elyscan": f"{self.c.explorer}/token/{a}", "Agora": f"{self.c.agora}/token/{a}",
-                "Kleos": f"{self.c.kleos}/token/{a}", "BOXA": f"{self.c.boxa}/token?address={a}",
+                "BOXA": f"{self.c.boxa}/token?address={a}",
                 "ElysPump": f"{self.c.elyspump}/#/token/{a}"}
 
     def fomo_token(self, a: str) -> str | None:

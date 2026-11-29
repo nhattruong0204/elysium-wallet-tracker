@@ -1,5 +1,35 @@
 # Read-only routing/RPC benchmark
 
+## 2026-11-29: Kleos shutdown, scanner RPCs replaced
+
+Kleos announced its shutdown on 2026-11-28, and its nodes were the tracker's first two RPCs. The candidates were re-checked from the production VPS with the scanner's own query shapes:
+- an unfiltered Transfer search over 1,000 blocks;
+- a 50-wallet topic search over 2,000 blocks;
+- a Transfer search on 2026-11-03 (history);
+- a batch of 10 `eth_getBlockByNumber`.
+
+| Endpoint | Chain | Latency (p50 of 5) | Unfiltered 1,000 | Filtered 50 × 2,000 | History 11-03 | Batch 10 |
+|---|---|---|---|---|---|---|
+| rpc.elysium.kinetiq.xyz (official) | 99901 | 198 ms | ok, 1.0 s | ok, 0.2 s | ok | ok |
+| rpc.agoradex.app | 99901 | 287 ms | ok, 0.8 s | ok, 0.3 s | ok | ok |
+| rpc.thekleos.pro | 99901 | 711 ms | ok, 3.0 s | ok, 0.7 s | ok | ok |
+| rpc.thekleos.xyz | 99901 | 714 ms | ok, 4.4 s | ok, 0.7 s | ok | ok |
+| elysium.drpc.org | 99901 | 132 ms | HTTP 400 | HTTP 400 | ok | HTTP 400 |
+| elysium-rpc.publicnode.com | 99901 | 305 ms | refused ("specify an address") | refused | refused | |
+| rpc-live.boxa.club | 99901 | | "verified RPC service temporarily unavailable" | | | |
+| rpc-live.elyspump.com | 99901 | | HTTP 502 | HTTP 502 | HTTP 502 | ok |
+| rpc.eleos.fun | | down | | | | |
+
+**Notes:**
+- Head lag was not compared: nodes were measured one after another, and Elysium makes several blocks per second.
+- The tracker's own logs that morning showed Kleos rate-limiting log searches ("Too many log searches at once") and ElysPump flapping.
+
+**New order in `deploy/config.yaml`:** Kinetiq, then Agora, then Kleos (until it stops answering), then ElysPump.
+
+Kinetiq's docs ask production traffic to use a provider endpoint (Alchemy). A keyed endpoint would need a secret in the environment, not in this file.
+
+## Trading-read benchmark (2026-11)
+
 Run `python scripts/trade_rpc_bench.py --config /config/config.yaml --rpc
 https://rpc.agoradex.app --rpc https://rpc.eleos.fun --samples 3 --location production-vps`.
 The config supplies the actual Kleos/BOXA/ElysPump candidates. No premium RPC is assumed.

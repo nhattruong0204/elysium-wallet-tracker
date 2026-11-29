@@ -157,8 +157,8 @@ def activity_api(base: str) -> None:
         tok_path = next(pth for k, pth in probe if k == "token")
         with urllib.request.urlopen(base + tok_path, timeout=30) as r:
             html = r.read().decode("utf-8", "replace")
-        check("thekleos.pro/token/" in html and "thekleos.xyz" not in html,
-              "token page links Kleos at thekleos.pro (not the flagged .xyz)")
+        check("thekleos." not in html,
+              "token page does not link Kleos (site closed 2026-11-28)")
     toks = api_json(base, "/api/v1/tokens?range=30d&sort=mcap&dir=desc")
     items = (toks.get("page") or {}).get("items") or []
     usd = [(i.get("market") or {}).get("usd") or {} for i in items]
