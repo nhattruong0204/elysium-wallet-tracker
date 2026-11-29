@@ -77,7 +77,7 @@ def test_every_trade_alert_has_the_button_first_and_keeps_the_others(kind):
         assert rows[0] == [{"text": MAESTRO_LABEL, "url": URL}] and len(quick(kb)) == 1
         labels = [b["text"] for r in rows[1:] for b in r]
         assert any(x.startswith("🛒 Agora") for x in labels) and any("BOXA" in x for x in labels)
-        assert any("Rabby" in x for x in labels) and any("Kleos" in x for x in labels)
+        assert any("Rabby" in x for x in labels) and not any("Kleos" in x for x in labels)
 
 
 def test_the_symbol_never_decides_the_link():
