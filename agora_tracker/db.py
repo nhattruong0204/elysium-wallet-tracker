@@ -827,6 +827,55 @@ class Store:
                 p.c.chain_id == self.chain_id, p.c.address == token)).scalar()
         return None if ts_ is None else time.time() - ts_.timestamp()
 
+    # --- alert thesis (agora_tracker/thesis.py), read-only ---------------------------------
+    def thesis_wallet_flows(self, token: str, since_s: float = 86400.0) -> list[dict]:
+        """One row per wallet with a BUY or SELL of `token`: did it ever buy, did it buy in the
+        last `since_s`, HYPE bought and sold (wei) in that window, and does it still hold
+        (wallet_positions). The caller drops wallets it does not count (muted, untracked)."""
+        since = utc(int(time.time() - since_s))
+        with self.engine.connect() as c:
+            rows = c.execute(sa.text(
+                "WITH w AS (SELECT wallet, bool_or(kind = 'BUY') AS ever, "
+                "bool_or(kind = 'BUY' AND block_time >= :since) AS recent, "
+                "coalesce(sum(hype_wei) FILTER (WHERE kind = 'BUY' AND block_time >= :since), 0) "
+                "AS bought, "
+                "coalesce(sum(hype_wei) FILTER (WHERE kind = 'SELL' AND block_time >= :since), 0) "
+                "AS sold "
+                "FROM trades WHERE chain_id = :c AND token = :t AND kind IN ('BUY', 'SELL') "
+                "GROUP BY wallet) "
+                "SELECT w.wallet, w.ever, coalesce(w.recent, false) AS recent, w.bought, w.sold, "
+                "coalesce(p.qty, 0) > 0 AS holds FROM w LEFT JOIN wallet_positions p "
+                "ON p.chain_id = :c AND p.wallet = w.wallet AND p.token = :t"),
+                {"c": self.chain_id, "t": token.lower(), "since": since}).mappings().all()
+        return [{"wallet": r["wallet"], "ever": bool(r["ever"]), "recent": bool(r["recent"]),
+                 "bought": int(r["bought"] or 0), "sold": int(r["sold"] or 0),
+                 "holds": bool(r["holds"])} for r in rows]
+
+    def thesis_price_path(self, token: str, threshold_hype: float | None = None
+                          ) -> dict | None:
+        """The robust market-cap peak (3rd-highest snapshot, in HYPE; one bad print cannot
+        make a peak) with the HYPE/USD rate observed then, and when the market cap first
+        reached `threshold_hype` (unix s). None with fewer than three snapshots."""
+        args = {"c": self.chain_id, "t": token.lower()}
+        with self.engine.connect() as c:
+            top = c.execute(sa.text(
+                "SELECT s.mcap_hype::float AS m, extract(epoch FROM s.captured_at)::float AS at, "
+                "(SELECT r.hype_usd::float FROM hype_usd_rates r "
+                " WHERE r.observed_at <= s.captured_at ORDER BY r.observed_at DESC LIMIT 1) AS rate "
+                "FROM token_market_snapshots s WHERE s.chain_id = :c AND s.token = :t "
+                "AND s.mcap_hype > 0 ORDER BY s.mcap_hype DESC LIMIT 3"), args).mappings().all()
+            if len(top) < 3:
+                return None
+            first = None
+            if threshold_hype:
+                first = c.execute(sa.text(
+                    "SELECT extract(epoch FROM min(captured_at))::float FROM token_market_snapshots "
+                    "WHERE chain_id = :c AND token = :t AND mcap_hype >= :m"),
+                    {**args, "m": threshold_hype}).scalar()
+        peak = top[2]
+        return {"peak_hype": peak["m"], "peak_at": peak["at"], "rate": peak["rate"],
+                "first_at": first}
+
     # --- status -----------------------------------------------------------------------
     def status(self) -> dict[str, Any]:
         tr, p = t.trades, t.wallet_positions
