@@ -699,30 +699,39 @@ PY
     tracker_alive
     ;;
   wallet-probe)
-    # Read-only: is 0x4a9c labelled "blocked" in the website's leaderboard (labels.py)?
+    # Read-only: the leaderboard row of 0x4a9c carries the "blocked" label (labels.py)?
     need_docker
     W=0x4a9c6c5c5b5a4847de4e87375b232c9def3779ae
-    for q in "" "?window=7d" "?window=30d"; do
-      curl -s -m 60 "http://127.0.0.1:8100/api/v1/leaderboard$q" > /tmp/lb.json || true
-      python3 - "$W" "$q" <<'PY_LB' 2>&1 | cut -c1-400
-import json, sys
-w, q = sys.argv[1], sys.argv[2] or "(default)"
+    curl -s -m 60 -o /tmp/lb.html "http://127.0.0.1:8100/leaderboard" || true
+    curl -s -m 60 -o /tmp/lb.json "http://127.0.0.1:8100/api/v1/leaderboard" || true
+    python3 - "$W" <<'PY_ROW' 2>&1 | cut -c1-400
+import json, re, sys
+w = sys.argv[1]
+html = open("/tmp/lb.html", encoding="utf-8", errors="replace").read()
+rows = re.findall(r"<tr\b.*?</tr>", html, flags=re.S | re.I)
+mine = [x for x in rows if w in x.lower()]
+blocked_rows = [x for x in rows if re.search(r"block list|>blocked<|\bblocked\b", x, re.I)]
+print("ROW|table rows=%d, rows with the blocked label=%d, 0x4a9c rows=%d" % (len(rows), len(blocked_rows), len(mine)))
+for x in mine:
+    txt = re.sub(r"<[^>]+>", " ", x)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    print("ROW|0x4a9c row labelled blocked=%s | text: %s" % (bool(re.search(r"block list|\bblocked\b", x, re.I)), txt[:260]))
 try:
     d = json.load(open("/tmp/lb.json"))
+    def walk(o, path="", depth=0):
+        if depth > 2: return
+        if isinstance(o, dict):
+            for k, v in list(o.items())[:12]:
+                kind = type(v).__name__ + (f"[{len(v)}]" if isinstance(v, (list, dict)) else "")
+                print("API|%s.%s %s" % (path, k, kind)); walk(v, path + "." + k, depth + 1)
+    walk(d)
+    s = json.dumps(d)
+    i = s.lower().find(w)
+    print("API|0x4a9c present=%s, near it: %s" % (i >= 0, s[max(0, i - 40):i + 260] if i >= 0 else ""))
 except Exception as e:
-    print("LB|%s unreadable: %s" % (q, e)); sys.exit(0)
-rows = d.get("wallets") or d.get("rows") or []
-hit = [r for r in rows if str(r.get("wallet", "")).lower() == w]
-flagged = [r.get("wallet") for r in rows if "blocked" in (r.get("flags") or [])]
-print("LB|%s rows=%d, wallets flagged blocked=%d, 0x4a9c in table=%s" % (q, len(rows), len(flagged), bool(hit)))
-for r in hit:
-    print("LB|0x4a9c " + json.dumps({k: v for k, v in r.items() if any(s in k for s in ("flag", "status", "label", "enroll", "rank", "conf"))})[:300])
-PY_LB
-    done
-    rm -f /tmp/lb.json
-    curl -s -m 60 -o /tmp/lb.html -w "LBPAGE|/leaderboard %{http_code} %{time_total}s" "http://127.0.0.1:8100/leaderboard" || true
-    echo " | 0x4a9c rows: $(grep -c -i "$W" /tmp/lb.html 2>/dev/null), 'block list' mentions: $(grep -o -i 'block list' /tmp/lb.html 2>/dev/null | wc -l)"
-    rm -f /tmp/lb.html
+    print("API|unreadable: %s" % e)
+PY_ROW
+    rm -f /tmp/lb.html /tmp/lb.json
     ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
