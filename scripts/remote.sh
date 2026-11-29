@@ -698,6 +698,23 @@ PY
     consensus_state
     tracker_alive
     ;;
+  wallet-probe)
+    # Read-only post-deploy check of #154: env on the three services, Eleos alerts since the
+    # tracker restart (sent vs suppressed), tracker errors, website muted labels.
+    need_docker
+    S=$(docker inspect -f '{{.State.StartedAt}}' elysium-wallet-tracker)
+    for c in elysium-wallet-tracker elysium-web elysium-consensus-alerts; do
+      echo "ENV|$c started $(docker inspect -f '{{.State.StartedAt}}' $c | cut -c1-19) health $(docker inspect -f '{{.State.Health.Status}}' $c) muted=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $c | grep '^TRACKING_MUTED_WALLETS=' | cut -d= -f2 | wc -w) pads=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $c | grep '^ALERTS_TELEGRAM_MUTE_LAUNCHPADS=' | cut -d= -f2)"
+    done
+    sleep 240
+    psql_admin -At -F'|' -c "SELECT 'SINCE', o.status, coalesce(p.launchpad, '(unknown)'), CASE WHEN o.last_error LIKE 'suppressed: eleos%' THEN 'eleos-mute' WHEN o.last_error LIKE 'suppressed:%' THEN 'other-mute' ELSE '' END, count(*) FROM notification_outbox o LEFT JOIN token_profiles p ON p.chain_id = 99901 AND p.address = lower(o.payload->>'token') WHERE o.created_at > '$S'::timestamptz GROUP BY 2, 3, 4 ORDER BY 5 DESC" || true
+    psql_admin -At -F'|' -c "SELECT 'TRADES', count(*), count(*) FILTER (WHERE p.launchpad = 'eleos') FROM trades t LEFT JOIN token_profiles p ON p.chain_id = t.chain_id AND p.address = t.token WHERE t.chain_id = 99901 AND t.created_at > '$S'::timestamptz" || true
+    docker logs --since "$S" elysium-wallet-tracker 2>&1 | grep -E "ERROR|Traceback|launchpad lookup|paper book life-1" | tail -6 | cut -c1-180 | sed 's/^/TLOG|/' || true
+    curl -s -m 60 -o /tmp/lb.html "http://127.0.0.1:8100/leaderboard" || true
+    echo "WEB|leaderboard rows mentioning muted: $(grep -o -i '>muted<' /tmp/lb.html | wc -l) | 0x95fa70ef row muted: $(python3 -c "
+import re; h=open('/tmp/lb.html').read(); r=[x for x in re.findall(r'<tr\b.*?</tr>', h, re.S|re.I) if '0x95fa70ef' in x.lower()]; print(bool(r and re.search(r'\bmuted\b', r[0], re.I)))")"
+    rm -f /tmp/lb.html
+    ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
     ;;

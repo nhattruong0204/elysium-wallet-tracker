@@ -1,2 +1,2 @@
-action=consensus-restart
-# #154 muted wallets as cohort, 2026-11-29T12:25Z
+action=wallet-probe
+# post-deploy check #154 2026-11-29T12:35Z
