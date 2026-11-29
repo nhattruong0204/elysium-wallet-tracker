@@ -6,10 +6,8 @@ chain:
   # behind the live head, and would delay alerts; the head-lag guard would skip it anyway.
   # After Nov 9 add Kinetiq's official RPC. Every node you use sees your VPS's IP.
   rpc_urls:
-    - https://rpc.thekleos.pro/rpc        # Kleos (new address, moved off the wallet blocklist 2026-11-03)
-    - https://rpc.thekleos.xyz/rpc        # Kleos (old address; remove once it stops answering)
-    - https://rpc-live.boxa.club          # BOXA (batches capped at 20; learned automatically)
-    - https://rpc-live.elyspump.com       # ElysPump
+    - https://rpc.elysium.kinetiq.xyz     # Kinetiq (official public RPC); see deploy/config.yaml for the 11-29 check
+    - https://rpc.agoradex.app            # Agora
   chain_id: 99901              # Elysium mainnet. The tracker refuses to run on a mismatch.
   poll_interval_s: 5           # live nodes produce blocks continuously (~1s)
   max_block_range: 2000        # auto-halves if the node rejects a range
