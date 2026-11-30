@@ -698,6 +698,80 @@ PY
     consensus_state
     tracker_alive
     ;;
+  wallet-probe)
+    # Read-only: alerts since the #156 restart and the deployed thesis for one token (DB read-only, RPC, HTTPS GETs).
+    need_docker
+    rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
+    cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
+"""Read-only: which alerts went out since the 01:10 UTC tracker restart, and what thesis the
+deployed code builds for ENS now. DB read-only, RPC reads, HTTPS GETs. Nothing sent."""
+import time
+
+import sqlalchemy as sa
+
+from agora_tracker import thesis
+from agora_tracker.config import load_config
+from agora_tracker.db import Store
+from agora_tracker.dburl import resolve_database_url
+from agora_tracker.market import AgoraMarket
+from agora_tracker.rpc import RpcClient
+
+cfg = load_config("/config/config.yaml")
+eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
+ENS = "0xc4711438c428a9d21acd194f319cb4b26630e647"
+
+
+def out(tag, *a):
+    print(f"{tag}|" + " ".join(str(x) for x in a), flush=True)
+
+
+with eng.connect() as c:
+    rows = c.execute(sa.text(
+        "SELECT o.id, o.created_at, o.sent_at, o.status, o.attempts, o.last_error, "
+        "o.payload->>'type' AS type, o.payload->>'kind' AS kind, o.payload->>'token' AS token, "
+        "o.payload->>'symbol' AS sym, (SELECT count(*) FROM notification_deliveries d WHERE d.outbox_id = o.id) AS tries "
+        "FROM notification_outbox o WHERE o.created_at >= '2026-11-30 01:10:00+00' ORDER BY o.id")).mappings().all()
+seen = {}
+for r in rows:
+    wants = (r["type"] == "trade" and r["kind"] == "BUY") or r["type"] == "cluster" or (r["type"] == "launch" and r["kind"] != "new_launchpad")
+    first = wants and r["token"] not in seen
+    if wants:
+        seen.setdefault(r["token"], r["id"])
+    out("ALERT", r["id"], f"{r['created_at']:%H:%M:%S}", f"{r['sent_at']:%H:%M:%S}" if r["sent_at"] else "-", r["status"],
+        f"tries={r['tries']}", r["type"], r["kind"], r["sym"], (r["token"] or "")[:10],
+        "thesis=" + ("FULL(first for token)" if first else ("line" if wants else "none")), (r["last_error"] or "")[:40])
+out("SUMMARY", len(rows), "alerts;", len(seen), "tokens got a thesis")
+
+market = AgoraMarket(cfg.market)
+ch = cfg.chain
+rpc = RpcClient(ch.rpc_urls, min(3.0, ch.rpc_timeout_s), 0, ch.rpc_batch_size, expected_chain_id=ch.chain_id,
+                item_retry_waits=(), http_429_waits=())
+
+
+class RO:
+    engine, chain_id = eng, ch.chain_id
+    thesis_wallet_flows = Store.thesis_wallet_flows
+    thesis_price_path = Store.thesis_price_path
+
+
+with eng.connect() as c:
+    tracked = {r[0] for r in c.execute(sa.text(
+        "SELECT address FROM wallet_enrollment WHERE chain_id = :c AND status = 'active' "
+        "UNION SELECT address FROM wallet_watchlist WHERE chain_id = :c AND removed_at IS NULL AND status = 'active'"),
+        {"c": ch.chain_id})}
+web = thesis.WebChecker()
+b = thesis.ThesisBuilder(RO(), market, rpc, tracked=lambda: tracked, muted=cfg.tracking.muted_wallets, web=web, web_wait_s=10)
+info = market.token(ENS)
+t = time.time()
+lines = b.block(None, {"type": "trade", "kind": "BUY", "token": ENS}, info)
+out("ENS_FULL", f"{time.time() - t:.2f}s", "site=" + str(thesis.site_url(market.montra.card(ENS) if market.montra else None, info)))
+for ln in lines:
+    out("LINE", ln)
+web.close()
+PY_THESIS
+    timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
+    rm -rf /tmp/elysium-probe
+    ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
     ;;
