@@ -703,30 +703,61 @@ PY
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-"""Read-only: why Montra cards fail (status codes), and the serial backfill's progress."""
+"""Read-only: run the tracer's funding search on 3 recently failed tokens with every RPC
+error printed (method, endpoint error text)."""
+import collections
 import time
 
-import requests
 import sqlalchemy as sa
 
 from agora_tracker.config import load_config
 from agora_tracker.dburl import resolve_database_url
+from agora_tracker.rpc import RpcClient
+from agora_tracker.serial import funding_of
 
 cfg = load_config("/config/config.yaml")
-base = cfg.market.montra_api.rstrip("/") if getattr(cfg.market, "montra_api", None) else None
-print("BASE|", base, [k for k in vars(cfg.market) if "montra" in k.lower()], flush=True)
-s = requests.Session()
-for tok in ("0x32193afd14c53f12c45a4c04eca9f7ba98e3ec71", "0xe2b8bcb648a842127efe2a5a773b2628c11f0a2b",
-            "0xfcd09d66de0092c2f9112458a55737bf4e5a98fd"):
-    for i in range(3):
-        url = f"{base}/api/tokens/{tok}" if base else None
-        r = s.get(url, timeout=10, headers={"accept": "application/json"})
-        print("CARD|", tok[:10], r.status_code, {k: v for k, v in r.headers.items() if k.lower() in ("retry-after", "x-ratelimit-remaining", "x-ratelimit-limit", "cf-ray", "server")}, r.text[:120].replace("\n", " "), flush=True)
-        time.sleep(1)
+c_ = cfg.chain
+print("URLS|", c_.rpc_urls, flush=True)
 eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
 with eng.connect() as c:
-    for r in c.execute(sa.text("SELECT value->>'kind' k, coalesce(value->>'why','') w, count(*) FROM service_state WHERE key LIKE 'launchfund:%' AND updated_at > now() - interval '15 minutes' GROUP BY 1,2 ORDER BY 3 DESC")):
-        print("LAST15M|", *r, flush=True)
+    recs = c.execute(sa.text("SELECT value FROM service_state WHERE key LIKE 'launchfund:%' AND value->>'kind'='failed' AND value->>'why'='RpcError' ORDER BY updated_at DESC LIMIT 3")).scalars().all()
+rpc = RpcClient(c_.rpc_urls, 10.0, 2, c_.rpc_batch_size, expected_chain_id=c_.chain_id)
+errs = collections.Counter()
+
+
+class Loud:
+    n = 0
+
+    def call(self, m, p):
+        Loud.n += 1
+        for i in range(4):
+            try:
+                return rpc.call(m, p)
+            except Exception as e:  # noqa: BLE001
+                errs[(m, str(e)[:160])] += 1
+                time.sleep(1 + 2 * i)
+        raise RuntimeError("gave up")
+
+
+head = int(rpc.call("eth_blockNumber", []), 16)
+for v in recs:
+    t0 = time.time()
+    try:
+        r = funding_of(Loud(), v["creator"], int(v["launch_block"]) if v.get("launch_block") else None, head)
+    except Exception as e:  # noqa: BLE001
+        r = f"FAILED {e}"
+    print("TRACE|", v["token"][:10], r, f"calls={Loud.n}", f"{time.time()-t0:.1f}s", flush=True)
+    Loud.n = 0
+for (m, e), n in errs.most_common(10):
+    print("ERR|", n, m, e, flush=True)
+# per-endpoint archive check
+for u in c_.rpc_urls:
+    one = RpcClient([u], 10.0, 0, 10)
+    try:
+        b = one.call("eth_getBalance", ["0x0af518dad4da0339aad6870419b0d1126d16cd69", hex(9_000_000)])
+        print("ARCHIVE|", u, "ok", b, flush=True)
+    except Exception as e:  # noqa: BLE001
+        print("ARCHIVE|", u, "ERR", str(e)[:200], flush=True)
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
