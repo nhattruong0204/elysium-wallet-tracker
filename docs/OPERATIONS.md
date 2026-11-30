@@ -633,6 +633,31 @@ At most three of each, strongest first.
 
 Evidence behind the rules, from the nine tokens checked by hand: `docs/wiki/Token-theses-2026-11-30.md`.
 
+## Serial-launcher warning (2026-11-30)
+
+**What it shows.** When one wallet paid for the creator wallets of many Montra launches, the 🧠 block on alerts and the paper book's BUY card say so:
+
+```
+⚠️ Serial launcher: creator funded by 0x0af5…cd69, which funded 26 launches since Nov 26 (20 of 24 now under $5K)
+```
+
+- **On alerts:** it is the strongest ⚠️ line, and a new one re-shows the full thesis block.
+- **In the paper book:** the warning is printed on the BUY card and kept on the position (the 📂 Open tab shows it). The book still takes the trade (owner's choice).
+
+**How it is traced** (`agora_tracker/serial.py`). A tracker thread takes the card's creator and launch block and walks back through archive state to the first block where the creator had balance or nonce. The plain HYPE transfer in that block names the funder. That is about 20–40 read-only calls per token, one token every 3 s.
+
+**What gets traced:** tokens an alert or the paper book asked about go first, then new Montra launches, then a 14-day backfill. Records are `launchfund:<token>` rows in `service_state`; there is no schema change, and the public dashboard view does not expose them.
+
+**Not counted as serial:**
+- Funders that are contracts, or that have a nonce above 5,000, are recorded but never cluster, so a bridge or exchange cannot flag everyone.
+- Paid by a contract call: no funder is named.
+
+A creator that launched 3+ tokens itself also counts.
+
+**Switches.** `ALERTS_SERIAL=off` stops the tracer and the lines. `alerts.serial_min_launches` (default 3) and `alerts.serial_backfill_days` (default 14) tune it.
+
+**Evidence and limits.** `docs/wiki/Serial-launcher-0x0af5-2026-11-30.md`. It reports money flow, not intent, and one hop only: a farm that funds creators through a fresh intermediate per launch is not caught.
+
 ## PAPER book: $100 copy-trading test (2026-11-28)
 
 **Viewing it in the Telegram bot (2026-11-30).** The 🧪 Paper Book menu button, or `/book`, opens four read-only screens (`agora_tracker/paperview.py`):

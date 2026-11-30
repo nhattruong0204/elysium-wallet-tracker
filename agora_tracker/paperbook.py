@@ -343,8 +343,12 @@ class PaperBook:
     def __init__(self, store: Any, cfg: PaperBookConfig, market_cfg: MarketConfig,
                  hype_usd: Callable[[], float | None], tz: str = "UTC",
                  now: Callable[[], float] = time.time,
-                 montra: MontraMarket | None = None):
+                 montra: MontraMarket | None = None,
+                 serial_note: Callable[[str], str | None] | None = None):
         self.store, self.cfg, self.hype_usd, self.now = store, cfg, hype_usd, now
+        # serial.SerialTracer.text: a warning shown on the BUY card, never a reason to skip
+        # (owner 2026-11-30: keep the trade, show the warning)
+        self.serial_note = serial_note
         self.tz = ZoneInfo(tz)
         if montra is None:
             session = requests.Session()
@@ -500,6 +504,14 @@ class PaperBook:
                "tokens": tokens, "fees": fees, "pool_fee": q.pool_fee, "quote": q.quote,
                "mcap_usd": q.mcap_usd, "peak_px": q.price_usd, "last_px": q.price_usd,
                "last_px_at": now, "tp_done": False, "realized": 0.0}
+        note = None
+        if self.serial_note is not None:
+            try:
+                note = self.serial_note(sig.token)
+            except Exception:  # noqa: BLE001 - a warning must never block the book
+                log.warning("paper: serial-launcher lookup failed", exc_info=True)
+        if note:
+            pos["warning"] = note
         b["open"][sig.token] = pos
         b["stats"]["fees"] = round(b["stats"]["fees"] + fees, 6)
         t = tier_of(sig.rank)
@@ -518,7 +530,7 @@ class PaperBook:
             f"(-{self.cfg.stop_loss:.0%}) · half off at +{self.cfg.take_profit:.0%} · "
             f"out when they sell · max {self.cfg.time_stop_h:g} h",
             f"💼 Cash {money(b['cash'])} · equity {money(eq)} · open {len(b['open'])}/"
-            f"{self.cfg.max_open}"]), token=sig.token)
+            f"{self.cfg.max_open}"] + ([f"⚠️ {esc(note)}"] if note else [])), token=sig.token)
         log.info("paper: BUY %s %s for %s at %s (leader %s rank %s)", pos["symbol"],
                  sig.token, money(size), px_str(q.price_usd), short(sig.wallet), sig.rank)
 

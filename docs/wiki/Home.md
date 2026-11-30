@@ -16,6 +16,7 @@ Findings about tracked wallets, kept out of the issue tracker so they stay reada
 | Serial token launchers (rule, see the weekly review) | 41 this week | never alerted (automatic) |
 
 ## Scans
+- [Serial launcher 0x0af5…cd69: 26 Montra launches from one funding wallet (2026-11-30)](Serial-launcher-0x0af5-2026-11-30)
 - [Token theses 2026-11-30: nine Montra tokens checked by hand, and the alert rules they shaped](Token-theses-2026-11-30)
 - [Weekly review 2026-11-19 to 11-26: smart money, launchers, inactive wallets, Consensus](Weekly-review-2026-11-26)
 - [Launcher tokens and a 30-day Consensus replay (2026-11-27)](Launcher-tokens-and-Consensus-replay-2026-11-27)
