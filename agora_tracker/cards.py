@@ -600,7 +600,7 @@ def _header(p: dict, L: Links, info: TokenInfo | None, sym: str) -> str:
 
 def render_trade(p: dict, L: Links, info: TokenInfo | None = None,
                  hype_usd: float | None = None, now: float | None = None,
-                 dd: Any = None) -> tuple[str, dict]:
+                 dd: Any = None, thesis: list[str] | None = None) -> tuple[str, dict]:
     kind, token, conf = p["kind"], p["token"], p.get("confidence", "high")
     sym = (info.symbol if info and info.symbol else None) or p.get("symbol") or token[:8]
     dec = int(p.get("decimals") or 18)
@@ -674,6 +674,8 @@ def render_trade(p: dict, L: Links, info: TokenInfo | None = None,
         lines.append(f"<i>{esc(n)}</i>")
     if conf == "estimated":
         lines.append(f"<i>≈ HYPE amount estimated ({esc(p.get('hype_method', ''))})</i>")
+    if thesis:
+        lines += ["", *thesis]
     lines.append("")
     if (m := market_line(info, hype_usd)) is not None:
         lines.append(m)
@@ -745,7 +747,7 @@ def render_burst(p: dict, L: Links, info: TokenInfo | None = None,
 
 def render_cluster(p: dict, L: Links, info: TokenInfo | None = None,
                    hype_usd: float | None = None, now: float | None = None,
-                   dd: Any = None) -> tuple[str, dict]:
+                   dd: Any = None, thesis: list[str] | None = None) -> tuple[str, dict]:
     token = p["token"]
     sym = (info.symbol if info and info.symbol else None) or p.get("symbol") or token[:8]
     strong = bool(p.get("strong"))
@@ -770,6 +772,8 @@ def render_cluster(p: dict, L: Links, info: TokenInfo | None = None,
     note = ("Same-block buyers and known bundle wallets count as one operator."
             if p.get("tier") else "Measured buys only; different addresses may share an owner.")
     lines += [f"<i>{note}</i>", ""]
+    if thesis:
+        lines += [*thesis, ""]
     if (m := market_line(info, hype_usd)) is not None:
         lines.append(m)
     unk = unknown_venue(info, dd)
@@ -782,7 +786,7 @@ def render_cluster(p: dict, L: Links, info: TokenInfo | None = None,
 
 def render_launch(p: dict, L: Links, info: TokenInfo | None = None,
                   hype_usd: float | None = None, now: float | None = None,
-                  dd: Any = None) -> tuple[str, dict]:
+                  dd: Any = None, thesis: list[str] | None = None) -> tuple[str, dict]:
     """New venue alerts: a launchpad Agora has not listed before, or a fresh DEX pool."""
     if p.get("kind") == "new_launchpad":
         name = p.get("launchpad") or "?"
@@ -806,6 +810,8 @@ def render_launch(p: dict, L: Links, info: TokenInfo | None = None,
         lines.append(f"Factory {a(L.address(p['factory']), '<code>' + short(p['factory']) + '</code>')}"
                      + (f" · fee {int(p['fee']) / 10000:g}%" if p.get("fee") else ""))
     lines.append("<i>A venue Agora may not index: it is not a Kleos/BOXA/ElysPump token.</i>")
+    if thesis:
+        lines += ["", *thesis, ""]
     if (m := market_line(info, hype_usd)) is not None:
         lines.append(m)
     lines.append(f"<code>{esc(token)}</code>")
@@ -839,6 +845,21 @@ def wants_dd(payload: dict | None) -> bool:
         and (payload.get("is_new") or "🆕 new position" in (payload.get("notes") or [])))
 
 
+# Longest card text sent with a thesis block. The notifier cuts at 4000 characters, and a cut
+# through an HTML tag makes Telegram reject the card; above this the card goes without it.
+MAX_TEXT = 3900
+
+
+def wants_thesis(payload: dict | None) -> bool:
+    """Alerts that get the 🧠 thesis block (thesis.py): buys, cluster buys and new DEX pools.
+    Never sells, transfers, splits or paper-book cards: a case for buying has no place there."""
+    if not payload:
+        return False
+    t_ = payload.get("type")
+    return ((t_ == "trade" and payload.get("kind") == "BUY") or t_ == "cluster"
+            or (t_ == "launch" and payload.get("kind") != "new_launchpad"))
+
+
 def alert_keyboard(L: Links, payload: dict | None, full: dict | None) -> dict | None:
     """The buttons actually sent under an alert card. By default only "Open in Fomo" for the
     card's token (none when the card has no single valid token); ALERT_BUTTONS=all keeps
@@ -850,15 +871,18 @@ def alert_keyboard(L: Links, payload: dict | None, full: dict | None) -> dict | 
 
 
 def render(payload: dict | None, L: Links, info: TokenInfo | None = None,
-           hype_usd: float | None = None, dd: Any = None) -> tuple[str, dict] | None:
+           hype_usd: float | None = None, dd: Any = None,
+           thesis: list[str] | None = None) -> tuple[str, dict] | None:
+    """The card for a stored alert. `thesis`: rendered 🧠 lines (thesis.py) for the alert
+    types in wants_thesis; ignored by the others."""
     if not payload:
         return None
     if payload.get("type") == "trade":
-        return render_trade(payload, L, info, hype_usd, dd=dd)
+        return render_trade(payload, L, info, hype_usd, dd=dd, thesis=thesis)
     if payload.get("type") == "cluster":
-        return render_cluster(payload, L, info, hype_usd, dd=dd)
+        return render_cluster(payload, L, info, hype_usd, dd=dd, thesis=thesis)
     if payload.get("type") == "launch":
-        return render_launch(payload, L, info, hype_usd, dd=dd)
+        return render_launch(payload, L, info, hype_usd, dd=dd, thesis=thesis)
     if payload.get("type") == "burst":
         return render_burst(payload, L, info, hype_usd)
     if payload.get("type") == "paper" and isinstance(payload.get("text"), str):

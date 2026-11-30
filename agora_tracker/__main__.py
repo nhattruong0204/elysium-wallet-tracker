@@ -69,6 +69,20 @@ class Tracker:
             min_liquidity_hype=ic.launch_min_liquidity_hype, delay_s=ic.launch_delay_s,
         ) if ic.launch_watch else None
         self._next_launch = 0.0
+        self.thesis = None
+        al = cfg.alerts
+        if al.thesis:
+            from .thesis import ThesisBuilder, WebChecker
+            self.thesis = ThesisBuilder(
+                self.store, self.market,
+                # Its own client: 3 s timeout, no retries, never sleeps on a rate limit, so a
+                # slow node costs an alert seconds at most and never moves the indexer's
+                # endpoint rotation.
+                RpcClient(c.rpc_urls, min(3.0, c.rpc_timeout_s), 0, c.rpc_batch_size,
+                          expected_chain_id=c.chain_id, item_retry_waits=(), http_429_waits=()),
+                tracked=lambda: self.tracked, muted=cfg.tracking.muted_wallets,
+                repeat_s=al.thesis_repeat_s, budget_s=al.thesis_budget_s,
+                web=WebChecker() if al.thesis_web else None, web_wait_s=al.thesis_web_wait_s)
         self.notifier = Notifier(self.store, cfg.telegram, dry_run, renderer=self.render_alert,
                                  suppress_tokens=cfg.alerts.telegram_mute_tokens,
                                  suppress_launchpads=cfg.alerts.telegram_mute_launchpads,
@@ -114,7 +128,23 @@ class Tracker:
                 log.warning("due diligence probe failed for %s", token, exc_info=True)
         if info is not None and getattr(dd, "venue", None) == "ascend":
             info = dataclasses.replace(info, launchpad="ascend")   # chain fact beats Agora's label
-        out = cards.render(payload, self.links, info, self.market.hype_usd(), dd=dd)
+        thesis: list[str] = []
+        short: list[str] = []
+        builder = getattr(self, "thesis", None)
+        if builder is not None and token and cards.wants_thesis(payload):
+            try:   # bounded, cached, optional: like the DD block, never holds the alert back
+                thesis, short = builder.block_forms(row.get("id"), payload, info)
+            except Exception:  # noqa: BLE001
+                log.warning("thesis failed for %s", token, exc_info=True)
+        hype_usd = self.market.hype_usd()
+        out = cards.render(payload, self.links, info, hype_usd, dd=dd, thesis=thesis)
+        # A long card (a cluster with many buyers and the DD block) keeps the one-line form,
+        # else goes without: the notifier's 4,000-character cut must never split a tag.
+        for fallback in ([short] if short != thesis else []) + [[]]:
+            if not (out and thesis and len(out[0]) > cards.MAX_TEXT):
+                break
+            thesis = fallback
+            out = cards.render(payload, self.links, info, hype_usd, dd=dd, thesis=thesis)
         if not out:
             return row["text"], None, None
         img = cards.preview_url(self.links, info) if self.cfg.alerts.token_image else None
@@ -153,6 +183,9 @@ class Tracker:
         log.info("shutdown requested")
         self._stop = True
         self._paper_stop.set()
+        web = getattr(getattr(self, "thesis", None), "web", None)
+        if web is not None:
+            web.close()          # drop queued site checks so shutdown never waits on them
 
     def check_chain(self) -> None:
         """Verify every configured endpoint's chain id; quarantine mismatches. Refuse to run

@@ -1,2 +1,2 @@
-action=wallet-probe
-# alert thesis dry run (read-only) 2026-11-30T18:33Z
+action=tracker
+# #156 alert thesis block, 2026-11-30T01:09Z
