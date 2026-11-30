@@ -698,37 +698,6 @@ PY
     consensus_state
     tracker_alive
     ;;
-  wallet-probe)
-    # Read-only: serial-launcher tracer results, last 14 days.
-    need_docker
-    rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
-    cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-"""Read-only: why serial-launcher traces failed, and one live trace attempt with errors shown."""
-import sqlalchemy as sa
-
-from agora_tracker.config import load_config
-from agora_tracker.dburl import resolve_database_url
-from agora_tracker.rpc import RpcClient
-from agora_tracker.serial import funding_of
-
-cfg = load_config("/config/config.yaml")
-eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
-with eng.connect() as c:
-    for r in c.execute(sa.text("SELECT value->>'why' w, (value ? 'creator') hc, count(*) n, min(updated_at), max(updated_at) FROM service_state WHERE key LIKE 'launchfund:%' AND value->>'kind'='failed' GROUP BY 1,2 ORDER BY 3 DESC")):
-        print("WHY|", *r, flush=True)
-    ex = c.execute(sa.text("SELECT value FROM service_state WHERE key LIKE 'launchfund:%' AND value->>'kind'='failed' AND value ? 'creator' ORDER BY updated_at DESC LIMIT 2")).scalars().all()
-rpc = RpcClient(cfg.chain.rpc_urls, 10.0, 2, cfg.chain.rpc_batch_size, expected_chain_id=cfg.chain.chain_id)
-head = int(rpc.call("eth_blockNumber", []), 16)
-for v in ex:
-    print("REC|", {k: v.get(k) for k in ("token", "creator", "launch_block", "why")}, flush=True)
-    try:
-        print("RETRY|", funding_of(rpc, v["creator"], int(v["launch_block"]) if v.get("launch_block") else None, head), flush=True)
-    except Exception as e:  # noqa: BLE001
-        print("RETRY_ERR|", type(e).__name__, str(e)[:300], flush=True)
-PY_THESIS
-    timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
-    rm -rf /tmp/elysium-probe
-    ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
     ;;

@@ -169,15 +169,30 @@ class Store:
                 index_elements=["key"], set_={"value": stmt.excluded.value,
                                               "updated_at": sa.func.now()}))
 
-    def untraced_montra_launches(self, since_ts: float, limit: int = 1) -> list[str]:
-        """Montra tokens launched since `since_ts` with no funding record, newest first."""
+    def untraced_montra_launches(self, since_ts: float, limit: int = 1, *,
+                                 retry_before: float | None = None,
+                                 max_attempts: int = 5) -> list[str]:
+        """Montra tokens launched since `since_ts` with no funding record, newest first; then
+        (with `retry_before`) failed traces last tried before that time and tried fewer than
+        `max_attempts` times."""
         with self.engine.connect() as c:
-            return [r[0] for r in c.execute(sa.text(
+            todo = [r[0] for r in c.execute(sa.text(
                 "SELECT p.address FROM token_profiles p WHERE p.chain_id = :c "
                 "AND p.launchpad = 'montra' AND p.launched_at >= :since AND NOT EXISTS "
                 "(SELECT 1 FROM service_state s WHERE s.key = 'launchfund:' || p.address) "
                 "ORDER BY p.launched_at DESC LIMIT :n"),
                 {"c": self.chain_id, "since": utc(int(since_ts)), "n": limit})]
+            if len(todo) < limit and retry_before is not None:
+                todo += [r[0] for r in c.execute(sa.text(
+                    "SELECT p.address FROM token_profiles p JOIN service_state s "
+                    "ON s.key = 'launchfund:' || p.address WHERE p.chain_id = :c "
+                    "AND p.launchpad = 'montra' AND p.launched_at >= :since "
+                    "AND s.value->>'kind' = 'failed' AND s.value->>'why' <> 'no Montra card' "
+                    "AND coalesce((s.value->>'attempts')::int, 1) < :m AND s.updated_at < :before "
+                    "ORDER BY p.launched_at DESC LIMIT :n"),
+                    {"c": self.chain_id, "since": utc(int(since_ts)), "m": max_attempts,
+                     "before": utc(int(retry_before)), "n": limit - len(todo)})]
+            return todo
 
     def launch_cluster(self, *, funder: str | None, creator: str | None,
                        hype_usd: float | None, dead_usd: float = 5000.0) -> dict:

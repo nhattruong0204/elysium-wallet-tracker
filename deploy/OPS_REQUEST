@@ -1,2 +1,2 @@
-action=wallet-probe
-# serial trace failures (read-only) 2026-11-30T07:29Z
+action=tracker
+# #159 drop Kleos + #160 serial retries, 2026-11-30T07:49Z
