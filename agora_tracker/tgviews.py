@@ -19,12 +19,13 @@ UTC = timezone.utc
 MAX_TEXT = 4000                       # Telegram's limit is 4096; keep margin for entities
 Kb = dict[str, list[list[dict[str, str]]]]
 
-MENU = [  # (label, callback) in the required 5x2 layout
+MENU = [  # (label, callback): the required 5x2 layout, then the PAPER book
     [("📊 Market Overview", "mo"), ("🧠 Smart Money", "sm|net|0")],
     [("🚀 Trending Projects", "tr|score|0"), ("🐳 Top Traders", "tt|agora|0")],
     [("📈 Top Gainers", "gl|up|price|0"), ("📉 Top Losers", "gl|down|price|0")],
     [("🔍 Search Wallet/Token", "s"), ("📤 Export Report", "x")],
     [("⚙️ System Health", "hl"), ("🕒 Time Range", "rg")],
+    [("🧪 Paper Book", "pb")],
 ]
 MENU_TEXT = {label: cb for row in MENU for label, cb in row}
 

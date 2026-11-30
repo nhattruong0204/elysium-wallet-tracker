@@ -145,6 +145,16 @@ class Store:
                           .where(t.service_state.c.key == k)).scalar()
         return None if v is None else str(v.get("v"))
 
+    def paper_books(self) -> list[tuple[str, str, datetime]]:
+        """(key, raw JSON, updated_at) of every PAPER book (paperbook.py), newest write first.
+        Read-only, for the Telegram UI's book view."""
+        with self.engine.connect() as c:
+            rows = c.execute(sa.select(t.service_state.c.key, t.service_state.c.value,
+                                       t.service_state.c.updated_at)
+                             .where(t.service_state.c.key.like("paper:%"))
+                             .order_by(t.service_state.c.updated_at.desc())).all()
+        return [(k, str((v or {}).get("v")), u) for k, v, u in rows]
+
     def set_kv(self, k: str, v: str) -> None:
         with self.engine.begin() as c:
             stmt = pg_insert(t.service_state).values(key=k, value={"v": v})
