@@ -635,6 +635,14 @@ Evidence behind the rules, from the nine tokens checked by hand: `docs/wiki/Toke
 
 ## PAPER book: $100 copy-trading test (2026-11-28)
 
+**Viewing it in the Telegram bot (2026-11-30).** The 🧪 Paper Book menu button, or `/book`, opens four read-only screens (`agora_tracker/paperview.py`):
+- **Overview:** equity against the bankroll, cash, open positions, today's opened/closed trades and realized P&L, the daily loss guard, all-time W/L, fees, best and worst trade, and the top skip reasons.
+- **Open:** each position's entry, last price, peak, value, and its exit plan (stop, take-profit or trailing level, time stop), with a Fomo button per token.
+- **Today:** every buy and sell since local midnight, in order.
+- **History:** closed trades newest first, 10 a page, with realized P&L per day for the last week.
+
+The screens read the book the tracker writes (price marks at most a minute old) and never change it or call Montra.
+
 The tracker runs a **simulated** portfolio (`agora_tracker/paperbook.py`). It never trades: no keys, no signing, no RPC calls, no router calldata, and it does not import the `trading` package. It answers one question: does copying our ranked wallets make money after Montra's fees? The backtest in the wiki (How tracked wallets made money, 2026-11-28) could not settle it, because a third of the exits had no later trade to price.
 
 **Entry:** a buy alert qualifies when all of these hold.

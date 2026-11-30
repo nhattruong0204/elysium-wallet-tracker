@@ -367,7 +367,7 @@ def test_start_removes_pinned_keyboard_and_shows_full_menu(bot):
     sends = bot.api.of("sendMessage")
     assert sends[0]["reply_markup"] == {"remove_keyboard": True}
     assert "ELYSIUM INTELLIGENCE CENTER" in sends[1]["text"]
-    assert len(all_callbacks(sends[1]["reply_markup"])) == 10
+    assert len(all_callbacks(sends[1]["reply_markup"])) == 11      # 5x2 + Paper Book
 
 
 def test_old_pinned_keyboard_is_cleared_once(bot):

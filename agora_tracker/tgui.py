@@ -59,12 +59,13 @@ COMMANDS = [("start", "Open the Intelligence Center"), ("menu", "Main menu"),
             ("trending", "Trending projects"), ("traders", "Top traders"),
             ("gainers", "Top gainers"), ("losers", "Top losers"),
             ("search", "Search wallet / token"), ("export", "Export a report"),
-            ("range", "Change the time range"), ("health", "System health"),
+            ("range", "Change the time range"), ("book", "PAPER book: today, open trades, P&L"),
+            ("health", "System health"),
             ("status", "System status"), ("help", "How to use the bot"),
             ("cancel", "Cancel the current input")]
 CMD_ROUTE = {"/menu": "h", "/market": "mo", "/smart": "sm|net|0", "/trending": "tr|score|0",
              "/traders": "tt|agora|0", "/gainers": "gl|up|price|0",
-             "/losers": "gl|down|price|0", "/export": "x", "/range": "rg", "/health": "hl",
+             "/losers": "gl|down|price|0", "/export": "x", "/range": "rg", "/health": "hl", "/book": "pb",
              "/status": "hl", "/search": "s"}
 HELP = ("<b>How to use</b>\n• Tap a menu button or send a command (/menu, /smart, …).\n"
         "• 🕒 Time Range applies to every view and is remembered.\n"
@@ -451,6 +452,10 @@ class IntelBot:
             return V.search_prompt()
         if v == "hl":
             return V.health(self.reports.health(self.now()), self.tz, self.now())
+        if v == "pb":       # read-only view of the tracker's PAPER book (paperview.py)
+            from . import paperview
+            return paperview.screen(data, self.store.paper_books(), self.cfg.paper, self.tz,
+                                    self.now().timestamp(), self.L)
         cov = self.reports.coverage(tr, self.now())
         if v == "mo":
             o = self.reports.market_overview(tr)
