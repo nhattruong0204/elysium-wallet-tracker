@@ -166,3 +166,55 @@ def test_a_failing_lookup_never_blocks_the_book():
     montra.d[PTOK] = detail(price=0.000105)
     book.handle(payload())
     assert PTOK in book.book["open"] and "warning" not in book.book["open"][PTOK]
+
+
+class Flaky(Chain):
+    """Every third call fails, like a rate-limited public endpoint."""
+
+    def call(self, m, p):
+        self.calls += 1
+        if self.calls % 3 == 0:
+            raise RuntimeError("429")
+        self.calls -= 1
+        out = super().call(m, p)
+        return out
+
+
+def test_transient_rpc_errors_are_retried_inside_a_trace(store):
+    ch = Flaky()
+    ch.add(a(500), funded=120_000, launched=120_010)
+    cards = {a(501): card(a(500), 1_796_000_000, 120_010)}
+    waits: list[float] = []
+    st = SerialTracer(store, cards.get, ch, call_pause_s=0, sleep=waits.append)
+    rec = st.trace(a(501))
+    assert rec["kind"] == "transfer" and rec["funder"] == FUNDER and waits
+
+
+def test_failed_traces_are_retried_later_and_given_up_after_max_attempts(store):
+    now = datetime.now(timezone.utc)
+    with store.tx() as c:
+        c.execute(sa.insert(t.token_profiles), [
+            {"chain_id": CHAIN, "address": a(600), "symbol": "F", "launchpad": "montra",
+             "launched_at": now - timedelta(days=1)}])
+
+    class Down:
+        def call(self, m, p):
+            raise RuntimeError("down")
+    cards = {a(600): card(a(601), 1_796_000_000, 1000)}
+    clock = [now.timestamp()]
+    st = SerialTracer(store, cards.get, Down(), call_pause_s=0, sleep=lambda s: None,
+                      wall=lambda: clock[0], retry_after_s=1800, max_attempts=2)
+    assert st._next() == a(600)
+    assert st.trace(a(600))["kind"] == "failed"
+    assert st._next() is None                          # not before the retry window
+    with store.tx() as c:                              # the row was written half an hour ago
+        c.execute(sa.text("UPDATE service_state SET updated_at = now() - interval '31 minutes'"))
+    clock[0] += 1860
+    assert st._next() == a(600)
+    assert st.trace(a(600))["attempts"] == 2
+    with store.tx() as c:
+        c.execute(sa.text("UPDATE service_state SET updated_at = now() - interval '31 minutes'"))
+    assert st._next() is None                          # max attempts reached
+    no_card = SerialTracer(store, {}.get, Down(), call_pause_s=0, sleep=lambda s: None)
+    no_card.trace(a(600))
+    assert store.launch_funding(a(600))["why"] == "no Montra card"

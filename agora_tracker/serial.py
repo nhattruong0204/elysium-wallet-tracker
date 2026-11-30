@@ -86,6 +86,23 @@ def funding_of(rpc: Any, addr: str, launch_block: int | None, head: int,
     return {"kind": "internal", "block": hi, "funded_at": ts}
 
 
+class _Patient:
+    """The tracer's RPC: each call retried with growing waits. A trace is ~30 calls in a row
+    on public endpoints that rate-limit and rotate; one transient error must not fail it
+    (on 2026-11-30 the first backfill hour lost 525 of ~650 traces that way)."""
+
+    def __init__(self, rpc: Any, waits: tuple[float, ...], sleep: Callable[[float], None]):
+        self.rpc, self.waits, self.sleep = rpc, waits, sleep
+
+    def call(self, method: str, params: list) -> Any:
+        for wait in self.waits:
+            try:
+                return self.rpc.call(method, params)
+            except Exception:  # noqa: BLE001 - retried below, raised after the last wait
+                self.sleep(wait)
+        return self.rpc.call(method, params)
+
+
 class SerialTracer:
     """Background tracer plus the lookups alerts and the paper book use. Lookups only read
     the database; tracing happens on `run`'s thread."""
@@ -94,8 +111,12 @@ class SerialTracer:
                  min_launches: int = 3, backfill_days: float = 14.0, pause_s: float = 3.0,
                  call_pause_s: float = 0.05, service_nonce: int = 5000, cache_s: float = 120.0,
                  hype_usd: Callable[[], float | None] = lambda: None,
-                 clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time):
-        self.store, self.card, self.rpc = store, card, rpc
+                 clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
+                 retry_waits: tuple[float, ...] = (1.0, 3.0, 9.0), max_attempts: int = 5,
+                 retry_after_s: float = 1800.0, sleep: Callable[[float], None] = time.sleep):
+        self.store, self.card = store, card
+        self.rpc = _Patient(rpc, retry_waits, sleep)
+        self.max_attempts, self.retry_after_s = max_attempts, retry_after_s
         self.min_launches, self.backfill_days = min_launches, backfill_days
         self.pause_s, self.call_pause_s, self.service_nonce = pause_s, call_pause_s, service_nonce
         self.cache_s, self.hype_usd, self.clock, self.wall = cache_s, hype_usd, clock, wall
@@ -155,7 +176,9 @@ class SerialTracer:
     def trace(self, token: str) -> dict:
         token = token.lower()
         card = self.card(token)
-        rec: dict[str, Any] = {"token": token, "traced_at": self.wall()}
+        prev = self.store.launch_funding(token) or {}
+        rec: dict[str, Any] = {"token": token, "traced_at": self.wall(),
+                               "attempts": int(prev.get("attempts") or 0) + 1}
         if not isinstance(card, dict) or not card.get("creator"):
             rec["kind"] = "failed"
             rec["why"] = "no Montra card"
@@ -185,7 +208,9 @@ class SerialTracer:
         with self._lock:
             if self._wanted:
                 return self._wanted.popitem(last=False)[0]
-        todo = self.store.untraced_montra_launches(self.wall() - self.backfill_days * 86400, 1)
+        todo = self.store.untraced_montra_launches(
+            self.wall() - self.backfill_days * 86400, 1,
+            retry_before=self.wall() - self.retry_after_s, max_attempts=self.max_attempts)
         return todo[0] if todo else None
 
     def run(self, stop: threading.Event) -> None:
