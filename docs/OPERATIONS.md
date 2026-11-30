@@ -574,6 +574,65 @@ Every trade card shows how the wallet has done lately, so a reader can decide in
 - `ALERTS_PERF_BADGES=off` (tracker env) removes it. `alerts.perf_*` in `config.yaml` tunes the window, minimums, snipe seconds and refresh time.
 - The log line `trader ranking: N ranked wallet(s) …` appears whenever the count changes.
 
+## Alert thesis: the 🧠 block on buy cards (2026-11-30)
+
+BUY, cluster-buy and new-pool cards carry a short case for and against the token (`agora_tracker/thesis.py`), above the market line and the links. Sells, transfers, splits and paper-book cards never get one.
+
+```
+🧠 Thesis · checked facts, not advice
+📣 “Hold the launchpad. M10 fees buy the top 10 Montra coins every 30 mins and drop them to holders.”
+✅ No bundle in the launch transaction
+✅ Reached $50K within 9 min of launch
+✅ 1 of 3 tracked wallets that bought still holds
+⚠️ 5% fee on every trade
+```
+
+**📣** is the project's own description: its site's meta description, else the Montra card's. It is quoted and escaped, never checked, and dropped when it is filler such as "Created on https://…".
+
+**The rules.** Most ✅ rules have a ⚠️ twin that fires on the opposite fact. A block that could only say "buy" would be a pitch: half of the tokens that peaked above $500K later traded below 35% of that peak (runner study, PR #155). Thresholds come from that study and the Eleos and Yutori investigations.
+
+| ✅ | ⚠️ | Source |
+|---|---|---|
+| N of M tracked wallets that bought still hold | All M tracked wallets that bought have sold (M ≥ 3) | our trades and positions; muted and no-longer-tracked wallets left out |
+| Tracked wallets net bought ≥ 10 HYPE in 24 h (2+ buyers) | Tracked wallets net sold ≥ 10 HYPE in 24 h | our trades |
+| No bundle in the launch transaction · Launch bundle wallets now hold < 1% | Launch bundle still holds ≥ 5% · The creator holds ≥ 5% | launch tx receipt, then `balanceOf` |
+| Project site lists this contract | Project site still says "CA soon" | the token's website |
+| Code on GitHub since … (≥ 3 days before launch, or ≥ 20 commits) | GitHub repo created after the launch | GitHub API |
+| N days old and within 30% of its peak (≥ 3 days, peak ≥ $100K) | ≥ 50% below its peak (peak ≥ $30K) | our snapshots, HYPE-quoted tokens only; peak = 3rd-highest snapshot |
+| Reached $50K within 30 min of launch (first 2 days) | 24 h volume ≥ 5× market cap (after 12 h) | snapshots; Montra/Agora |
+| Low fee (≤ 1%) · Trading fees are paid to holders | Fee ≥ 5% on every trade | Montra card |
+| ≥ 1,000 holders | < 100 holders after 3 days · Not graduated after 3 days | Montra card |
+| ≥ 20 outside LP positions · ≥ 1% burned · anti-snipe fee (first day) | Launched < 1 h ago | Montra card |
+
+At most three of each, strongest first.
+
+**Repeats.** The full block appears in three cases: on a token's first alert in 6 h (`alerts.thesis_repeat_s`), on a retry of that alert, and when a warning appears that has not been shown yet. Otherwise the card gets one line: `🧠 ✅ <strongest> · ⚠️ <strongest>`.
+
+**Cost and safety.**
+- **Chain:** reads go through their own RPC client (3 s timeout, no retries, no sleeps on rate limits). They stop once an alert has spent 2.5 s (`alerts.thesis_budget_s`) and are cached for 10 min. A failure pauses chain reads for 60 s.
+- **Database:** two indexed read-only queries per token, cached for 2 min. A failure pauses them for 60 s.
+- **Web checks:** two background threads with at most 6 checks pending. The first alert of a token waits up to 1.5 s for them (`alerts.thesis_web_wait_s`). Results are cached for 6 h, failures for 30 min.
+- **GitHub:** at most 40 API calls an hour (the unauthenticated limit is 60). A 403 or 429 pauses repo checks until GitHub's reset time.
+- **SSRF guard** (`agora_tracker/safehttp.py`). The URLs come from token metadata, so whoever launched the token chose them.
+  - Only https on port 443, with no credentials in the URL.
+  - Every address the host resolves to must be public. That rules out private, loopback, link-local (cloud metadata), CGNAT and multicast addresses, and Docker service names.
+  - The connection goes to the address that was checked, so DNS rebinding cannot swap it.
+  - Each redirect is checked again, up to 3 redirects.
+  - At most 600 KB and 8 s per fetch.
+- **Failures:** a card that would pass 3,900 characters with the block gets the one-line form instead, or no block if even that does not fit. Any failure drops the block, never the alert.
+
+**Switches.**
+- `ALERTS_THESIS=off` (tracker env) removes the block.
+- `ALERTS_THESIS_WEB=off` keeps the block but makes no website or GitHub requests.
+- `alerts.thesis_*` in `config.yaml` tunes the repeat window, budget and web wait.
+
+**Limits.** The block reports facts, not intent:
+- It cannot see off-chain custody. ISLE's staking runs on a server, which only reading its repo showed.
+- It cannot see who the team is or whether the product works.
+- A site that renders with JavaScript shows no contract address and no description.
+
+Evidence behind the rules, from the nine tokens checked by hand: `docs/wiki/Token-theses-2026-11-30.md`.
+
 ## PAPER book: $100 copy-trading test (2026-11-28)
 
 The tracker runs a **simulated** portfolio (`agora_tracker/paperbook.py`). It never trades: no keys, no signing, no RPC calls, no router calldata, and it does not import the `trading` package. It answers one question: does copying our ranked wallets make money after Montra's fees? The backtest in the wiki (How tracked wallets made money, 2026-11-28) could not settle it, because a third of the exits had no later trade to price.

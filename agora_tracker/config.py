@@ -120,6 +120,15 @@ class AlertConfig:
     # Also read from ALERTS_TELEGRAM_MUTE_LAUNCHPADS. Eleos since 2026-11-29: its launches are a
     # snipe-and-dump farm (docs/wiki/Eleos-launch-farm-2026-11-29.md).
     telegram_mute_launchpads: list[str] = field(default_factory=list)
+    # "🧠 Thesis" block on BUY, cluster-buy and new-pool cards (agora_tracker/thesis.py): checked
+    # facts for and against the token from the Montra card, our database, read-only chain
+    # calls and the project's own site and GitHub repo. ALERTS_THESIS=off removes it;
+    # ALERTS_THESIS_WEB=off keeps it but never fetches a website or GitHub.
+    thesis: bool = True
+    thesis_web: bool = True
+    thesis_repeat_s: float = 21600.0    # full block once per token per window, then one line
+    thesis_budget_s: float = 2.5        # chain reads stop once an alert has spent this long
+    thesis_web_wait_s: float = 1.5      # the first alert of a token waits this long for its site
 
 
 @dataclass
@@ -569,6 +578,10 @@ def load_config(path: str | Path) -> Config:
         intel.airdrop_filter = False
     if os.environ.get("ALERTS_PERF_BADGES", "").strip().lower() in ("off", "0", "false", "no"):
         alerts.perf_badges = False
+    if os.environ.get("ALERTS_THESIS", "").strip().lower() in ("off", "0", "false", "no"):
+        alerts.thesis = False
+    if os.environ.get("ALERTS_THESIS_WEB", "").strip().lower() in ("off", "0", "false", "no"):
+        alerts.thesis_web = False
     env_kinds = os.environ.get("ALERTS_KINDS", "").replace(",", " ").upper().split()
     alerts.alert_kinds = env_kinds or [str(k).upper() for k in alerts.alert_kinds]
     bad = sorted(set(alerts.alert_kinds) - set(ALERT_KINDS))
