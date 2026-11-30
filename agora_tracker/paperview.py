@@ -174,7 +174,8 @@ def overview(book: dict, written: datetime | None, cfg: PaperBookConfig, tz: Zon
         lines += ["", "<b>Open now</b>"]
         for p in sorted(opens, key=lambda p: p.get("opened_at", 0)):
             lines.append(f"• {_sym(p)} {pct(_unreal(p, cfg))} · {money(_value(p, cfg))} · held "
-                         f"{_dur(now - p['opened_at'])}" + (" · ✂️ half sold" if p.get("tp_done") else ""))
+                         f"{_dur(now - p['opened_at'])}" + (" · ✂️ half sold" if p.get("tp_done") else "")
+                         + (" · ⚠️ serial launcher" if p.get("warning") else ""))
     sk = (st.get("skipped") or {})
     if sk:
         top = sorted(sk.items(), key=lambda kv: -kv[1])[:3]
@@ -207,6 +208,7 @@ def open_positions(book: dict, written: datetime | None, cfg: PaperBookConfig, t
                   f"Value {money(_value(p, cfg))} of {money(p['cost_open'])} still in"
                   + (f" · realized {money(p.get('realized', 0.0), True)}" if p.get("realized") else ""),
                   f"🛡 {plan} · time stop in {_dur(left)} · out when the leader sells",
+                  *([f"⚠️ {V.e(p['warning'])}"] if p.get("warning") else []),
                   f"Copied {_who(p)} · pool fee {p.get('pool_fee', 0):.0%} · MC at entry "
                   f"{compact(p.get('mcap_usd'))} · price {_ago(now - p.get('last_px_at', now))}"]
         url = L.fomo_token(p.get("token"))

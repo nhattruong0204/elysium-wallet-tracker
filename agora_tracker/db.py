@@ -155,6 +155,60 @@ class Store:
                              .order_by(t.service_state.c.updated_at.desc())).all()
         return [(k, str((v or {}).get("v")), u) for k, v, u in rows]
 
+    # --- serial launchers (serial.py): launchfund:<token> rows in service_state -------------
+    def launch_funding(self, token: str) -> dict | None:
+        with self.engine.connect() as c:
+            v = c.execute(sa.select(t.service_state.c.value).where(
+                t.service_state.c.key == f"launchfund:{token.lower()}")).scalar()
+        return dict(v) if isinstance(v, dict) else None
+
+    def put_launch_funding(self, token: str, rec: dict) -> None:
+        with self.engine.begin() as c:
+            stmt = pg_insert(t.service_state).values(key=f"launchfund:{token.lower()}", value=rec)
+            c.execute(stmt.on_conflict_do_update(
+                index_elements=["key"], set_={"value": stmt.excluded.value,
+                                              "updated_at": sa.func.now()}))
+
+    def untraced_montra_launches(self, since_ts: float, limit: int = 1) -> list[str]:
+        """Montra tokens launched since `since_ts` with no funding record, newest first."""
+        with self.engine.connect() as c:
+            return [r[0] for r in c.execute(sa.text(
+                "SELECT p.address FROM token_profiles p WHERE p.chain_id = :c "
+                "AND p.launchpad = 'montra' AND p.launched_at >= :since AND NOT EXISTS "
+                "(SELECT 1 FROM service_state s WHERE s.key = 'launchfund:' || p.address) "
+                "ORDER BY p.launched_at DESC LIMIT :n"),
+                {"c": self.chain_id, "since": utc(int(since_ts)), "n": limit})]
+
+    def launch_cluster(self, *, funder: str | None, creator: str | None,
+                       hype_usd: float | None, dead_usd: float = 5000.0) -> dict:
+        """Launches whose creator was funded by `funder` (plain transfers from a non-service
+        wallet) and launches by `creator`: count, first launch time, and how many of those
+        with a market snapshot now trade under `dead_usd`."""
+        out = {}
+        with self.engine.connect() as c:
+            for name, field, val in (("by_funder", "funder", funder),
+                                     ("by_creator", "creator", creator)):
+                if not val:
+                    out[name] = {"n": 0, "since": None, "dead": 0, "known": 0}
+                    continue
+                extra = ("AND s.value->>'kind' = 'transfer' AND s.value->>'service' IS NULL "
+                         if field == "funder" else "")
+                r = c.execute(sa.text(
+                    "WITH tk AS (SELECT s.value->>'token' AS tok, "
+                    "(s.value->>'launched_at')::float AS at FROM service_state s "
+                    f"WHERE s.key LIKE 'launchfund:%' AND s.value->>'{field}' = :v {extra}) "
+                    "SELECT count(*) AS n, min(tk.at) AS since, "
+                    "count(m.mc) AS known, count(*) FILTER (WHERE m.mc * :rate < :dead) AS dead "
+                    "FROM tk LEFT JOIN LATERAL (SELECT x.mcap_hype::float AS mc "
+                    "FROM token_market_snapshots x WHERE x.chain_id = :c AND x.token = tk.tok "
+                    "ORDER BY x.captured_at DESC LIMIT 1) m ON true"),
+                    {"v": val.lower(), "c": self.chain_id, "rate": hype_usd or 0.0,
+                     "dead": dead_usd}).mappings().one()
+                known = int(r["known"] or 0) if hype_usd else 0
+                out[name] = {"n": int(r["n"] or 0), "since": r["since"], "known": known,
+                             "dead": int(r["dead"] or 0) if known else 0}
+        return out
+
     def set_kv(self, k: str, v: str) -> None:
         with self.engine.begin() as c:
             stmt = pg_insert(t.service_state).values(key=k, value={"v": v})

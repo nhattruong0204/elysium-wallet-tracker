@@ -698,69 +698,6 @@ PY
     consensus_state
     tracker_alive
     ;;
-  wallet-probe)
-    # Read-only: funding trace of the remaining same-dev creators.
-    need_docker
-    rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
-    cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-"""Read-only: funding source of the creators the first pass could not trace, slower, plus
-the common funder's own funding. No keys, no signing, no writes."""
-import time
-
-from agora_tracker.config import load_config
-from agora_tracker.rpc import RpcClient
-
-cfg = load_config("/config/config.yaml")
-rpc = RpcClient(cfg.chain.rpc_urls, timeout=20, max_retries=4)
-CRE = {"HZ": "0x21f2296dc05d13f62a79d73a6d8e5f3e35b89f90", "ZERO": "0x2204b30d53fcb9f7a99979dd7bfe39ebcce342c8",
-       "SELENE": "0xd18fdcc2c25a7aeff3eaeab4699a32440000614b", "AGENT": "0xb500c0492501bb446ffeaa482b841b43644b1ddd",
-       "AMPH": "0x48a73dff311eccc7003b1389ca105698f9e42321", "TWIN": "0xe34afaabf3d7bbf22710d7027c0bcc09857a0a47",
-       "CURA": "0x07055b252ca72df672f7f6b03aca25c78fe58e39", "CEOS": "0x6a6f607cdd426f738be281c36adb262608721c44",
-       "WIRE-a": "0x6d12334e735636ed00b1cc18ba95bb3920d75d6d", "WIRE-b": "0x87fa91cc9c354b522fbc65a67d7241b6370558e3",
-       "FIX": "0x75d67c37fd4db969688a80f167fff6b167ea5126", "SCORE": "0xb6cdfb249f15046514d9bef4f117f88924a99acb",
-       "APOGEE": "0xffac2e4bb64abbe03adb652a96eab5bec56dba0f", "EL3-PERP": "0x38037cafa600ea3423572ec9a5909e6d2c0f7e56",
-       "RBTQ": "0xe1485e45aed603767413405dd2bc8adaa8120adb", "FUNDER": "0x0af518dad4da0339aad6870419b0d1126d16cd69"}
-
-
-def call(m, p):
-    for i in range(6):
-        try:
-            return rpc.call(m, p)
-        except Exception:  # noqa: BLE001
-            time.sleep(1.5 * (i + 1))
-    raise RuntimeError(m)
-
-
-head = int(call("eth_blockNumber", []), 16)
-
-
-def used(a, b):
-    return int(call("eth_getBalance", [a, hex(b)]), 16) > 0 or int(call("eth_getTransactionCount", [a, hex(b)]), 16) > 0
-
-
-for name, a in CRE.items():
-    try:
-        lo, hi = 1, head
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            if used(a, mid):
-                hi = mid
-            else:
-                lo = mid
-            time.sleep(0.05)
-        blk = call("eth_getBlockByNumber", [hex(hi), True]) or {}
-        src = "contract/internal"
-        for tx in blk.get("transactions") or []:
-            if str(tx.get("to") or "").lower() == a and int(tx.get("value") or "0x0", 16) > 0:
-                src = f"{tx['from'].lower()} {int(tx['value'], 16) / 1e18:.3f}H"
-        ts = int(blk.get("timestamp", "0x0"), 16)
-        print(f"FUND|{name}|{a}|{src}|blk{hi}|{time.strftime('%m-%d %H:%M', time.gmtime(ts))}", flush=True)
-    except Exception as e:  # noqa: BLE001
-        print(f"FUND|{name}|{a}|err {e}", flush=True)
-PY_THESIS
-    timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
-    rm -rf /tmp/elysium-probe
-    ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
     ;;
