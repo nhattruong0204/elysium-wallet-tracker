@@ -78,12 +78,28 @@ class Tracker:
             sess = requests.Session()
             sess.headers.update({"user-agent": UA, "accept": "application/json"})
             montra = MontraMarket(cfg.market, sess)
+            from .serial import archive_urls
+
+            def client(urls: list[str]) -> RpcClient:
+                return RpcClient(urls, 10.0, 2, c.rpc_batch_size, expected_chain_id=c.chain_id)
+            holder: dict[str, RpcClient] = {"rpc": client(c.rpc_urls)}
+
+            class _Swap:            # the tracer's RPC, pointed at archive endpoints only
+                def call(self, m: str, p: list) -> object:
+                    return holder["rpc"].call(m, p)
+
+            def pick() -> list[str] | None:
+                urls = archive_urls(c.rpc_urls, client)
+                if not urls:
+                    log.warning("serial: no RPC endpoint serves old state; tracing paused")
+                    return None
+                holder["rpc"] = client(urls)
+                log.info("serial: tracing on %s", ", ".join(redact(u) for u in urls))
+                return urls
             self.serial = SerialTracer(
-                self.store, montra.card,
-                # own client: archive reads at a gentle pace, never the indexer's rotation
-                RpcClient(c.rpc_urls, 10.0, 2, c.rpc_batch_size, expected_chain_id=c.chain_id),
+                self.store, montra.card, _Swap(),
                 min_launches=al.serial_min_launches, backfill_days=al.serial_backfill_days,
-                hype_usd=self.market.hype_usd)
+                hype_usd=self.market.hype_usd, archive=pick)
         self.thesis = None
         if al.thesis:
             from .thesis import ThesisBuilder, WebChecker
