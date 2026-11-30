@@ -699,83 +699,70 @@ PY
     tracker_alive
     ;;
   wallet-probe)
-    # Read-only: alerts since the #156 restart and the thesis they carried (DB read-only, RPC, HTTPS GETs).
+    # Read-only: daily buy-side alert volume and X-link coverage (sizing an X check).
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-"""Read-only: which alerts since the #156 restart got the thesis, and the full ENS block now.
-DB in read-only transactions, RPC reads, HTTPS GETs via safehttp. No writes, nothing sent."""
+"""Read-only: how many tokens a day get buy-side alerts, and how many link an X account
+(sizing a per-token X check). DB read-only; Montra card reads. No writes, nothing sent."""
 import time
 
 import sqlalchemy as sa
 
-from agora_tracker import cards, thesis
 from agora_tracker.config import load_config
-from agora_tracker.db import Store
 from agora_tracker.dburl import resolve_database_url
 from agora_tracker.market import AgoraMarket
-from agora_tracker.rpc import RpcClient
 
 T0 = time.time()
 cfg = load_config("/config/config.yaml")
 eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
-ENS = "0xc4711438c428a9d21acd194f319cb4b26630e647"
 
 
 def out(tag, *a):
     print(f"{tag}|" + " ".join(str(x) for x in a), flush=True)
 
 
-class RO:
-    engine, chain_id = eng, cfg.chain.chain_id
-    thesis_wallet_flows = Store.thesis_wallet_flows
-    thesis_price_path = Store.thesis_price_path
-
-
-q = ("SELECT id, created_at, sent_at, status, attempts, coalesce(last_error, '') AS err, payload "
-     "FROM notification_outbox WHERE {} ORDER BY id")
 with eng.connect() as c:
-    since = c.execute(sa.text(q.format("created_at >= '2026-11-30 01:10:00+00'"))).mappings().all()
-    ens = c.execute(sa.text(q.format("payload->>'token' = :t")), {"t": ENS}).mappings().all()
-    tracked = {r[0] for r in c.execute(sa.text(
-        "SELECT address FROM wallet_enrollment WHERE chain_id = :c AND status = 'active' "
-        "UNION SELECT address FROM wallet_watchlist WHERE chain_id = :c AND removed_at IS NULL "
-        "AND status = 'active'"), {"c": cfg.chain.chain_id})}
-tracked -= set(cfg.tracking.blocked_wallets)
-if since:
-    out("KEYS", sorted((since[0]["payload"] or {}).keys()))
-seen = set()
-for r in since:
-    p = r["payload"] or {}
-    tok = str(p.get("token") or "").lower()
-    form = "-"
-    if cards.wants_thesis(p) and not r["err"].startswith("suppressed"):
-        form = "SHORT" if tok in seen else "FULL"
-        seen.add(tok)
-    out("ROW", r["id"], f"{r['created_at']:%H:%M:%S}", f"{r['sent_at']:%H:%M:%S}" if r["sent_at"] else "-",
-        r["status"], r["attempts"], r["err"][:50], p.get("type"), p.get("kind"), p.get("symbol") or p.get("token_symbol"),
-        tok[:10], str(p.get("wallet") or "")[:10], "thesis=" + form)
-for r in ens:
-    p = r["payload"] or {}
-    out("ENS", r["id"], f"{r['created_at']:%H:%M:%S}", f"{r['sent_at']:%H:%M:%S}" if r["sent_at"] else "-",
-        r["status"], r["err"][:50], p.get("type"), p.get("kind"), str(p.get("wallet") or "")[:10])
-
+    for r in c.execute(sa.text(
+            "SELECT date_trunc('day', created_at) AS d, "
+            "count(DISTINCT payload->>'token') FILTER (WHERE payload->>'type' = 'trade' AND payload->>'kind' = 'BUY') AS buy_tokens, "
+            "count(*) FILTER (WHERE payload->>'type' = 'trade' AND payload->>'kind' = 'BUY') AS buy_alerts, "
+            "count(DISTINCT payload->>'token') FILTER (WHERE payload->>'type' = 'cluster') AS cluster_tokens, "
+            "count(DISTINCT payload->>'token') FILTER (WHERE payload->>'type' IN ('trade','cluster','launch') "
+            "  AND coalesce(payload->>'kind','') NOT IN ('SELL','TRANSFER_IN','TRANSFER_OUT','SWAP','new_launchpad')) AS thesis_tokens, "
+            "count(*) AS all_alerts "
+            "FROM notification_outbox WHERE created_at >= now() - interval '8 days' AND status = 'sent' "
+            "AND coalesce(last_error, '') NOT LIKE 'suppressed%' GROUP BY 1 ORDER BY 1")).mappings():
+        out("DAY", f"{r['d']:%m-%d}", "buy_tokens", r["buy_tokens"], "buy_alerts", r["buy_alerts"],
+            "cluster_tokens", r["cluster_tokens"], "thesis_tokens", r["thesis_tokens"], "all", r["all_alerts"])
+    # last 24 h: tokens with buy-side alerts, how many distinct alerted buyers each
+    toks = c.execute(sa.text(
+        "SELECT payload->>'token' AS t, count(DISTINCT payload->>'wallet') AS buyers, "
+        "bool_or(payload->>'type' = 'cluster') AS cluster "
+        "FROM notification_outbox WHERE created_at >= now() - interval '24 hours' AND status = 'sent' "
+        "AND coalesce(last_error, '') NOT LIKE 'suppressed%' "
+        "AND ((payload->>'type' = 'trade' AND payload->>'kind' = 'BUY') OR payload->>'type' = 'cluster') "
+        "GROUP BY 1")).mappings().all()
+out("LAST24", "tokens", len(toks), "with>=2 alerted buyers", sum(1 for t in toks if t["buyers"] >= 2),
+    "with cluster", sum(1 for t in toks if t["cluster"]))
 market = AgoraMarket(cfg.market)
-ch = cfg.chain
-rpc = RpcClient(ch.rpc_urls, min(3.0, ch.rpc_timeout_s), 0, ch.rpc_batch_size,
-                expected_chain_id=ch.chain_id, item_retry_waits=(), http_429_waits=())
-web = thesis.WebChecker()
-b = thesis.ThesisBuilder(RO(), market, rpc, tracked=lambda: tracked, muted=cfg.tracking.muted_wallets,
-                         web=web, web_wait_s=10)
-info = market.token(ENS)
-f = b.facts(ENS, info)
-bull, bear = thesis.compose(f)
-out("FACTS", {k: (round(v, 2) if isinstance(v, float) else v) for k, v in vars(f).items()
-              if k not in ("token", "now", "pitch") and v is not None})
-for ln in thesis.render(f.pitch, bull[:3], bear[:3], compact=False):
-    out("LINE", ln)
-out("ALL", "bull=" + ",".join(x.key for x in bull), "bear=" + ",".join(x.key for x in bear))
-web.close()
+n = x = site = both_gate_x = 0
+mc_gate = 0
+for t in toks[:150]:
+    card = market.montra.card(t["t"]) if market.montra else None
+    if not isinstance(card, dict):
+        continue
+    n += 1
+    meta = card.get("metadata") or {}
+    has_x = bool(meta.get("twitter"))
+    x += has_x
+    site += bool(meta.get("website"))
+    mc = float(card.get("marketCapUsd") or 0)
+    gate = t["buyers"] >= 2 or t["cluster"] or mc >= 25_000
+    mc_gate += gate
+    both_gate_x += gate and has_x
+out("CARDS", "montra tokens", n, "with X link", x, "with website", site, "pass gate (2+ buyers|cluster|MC>=25K now)", mc_gate,
+    "gate+X", both_gate_x)
 out("DONE", f"{time.time() - T0:.0f}s")
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
