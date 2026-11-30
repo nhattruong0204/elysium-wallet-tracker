@@ -1,2 +1,2 @@
-action=tracker
-# #159 drop Kleos + #160 serial retries, 2026-11-30T07:49Z
+action=logs
+# check after #160 deploy, 2026-11-30T07:51Z
