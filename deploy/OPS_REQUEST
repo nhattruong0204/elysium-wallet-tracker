@@ -1,2 +1,2 @@
-action=logs
-# post-deploy check of #156, 2026-11-30T01:12Z
+action=status
+# post-deploy check of #156 (outbox + logs), 2026-11-30T01:13Z
