@@ -699,168 +699,64 @@ PY
     tracker_alive
     ;;
   wallet-probe)
-    # Read-only: same-dev cluster check on 21 Montra tokens (cards, receipts, funding, DB).
+    # Read-only: funding trace of the remaining same-dev creators.
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-"""Read-only: are the 21 tokens a Telegram group attributed to one dev linked on chain?
-Montra cards (creator, fee recipient, launch tx), launch receipts, creator funding by
-balance bisection, and our DB. No keys, no signing, no writes."""
-import collections
+"""Read-only: funding source of the creators the first pass could not trace, slower, plus
+the common funder's own funding. No keys, no signing, no writes."""
 import time
 
-import sqlalchemy as sa
-
 from agora_tracker.config import load_config
-from agora_tracker.dburl import resolve_database_url
-from agora_tracker.market import AgoraMarket
 from agora_tracker.rpc import RpcClient
 
-T0 = time.time()
 cfg = load_config("/config/config.yaml")
-eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
-rpc = RpcClient(cfg.chain.rpc_urls, timeout=15, max_retries=2)
-market = AgoraMarket(cfg.market)
-PM = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"
-TR = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-LIST = ["PERP", "APOGEE", "SCORE", "FIX", "WIRE", "CEOS", "CURA", "TWIN", "AMPH", "AGENT", "SELENE",
-        "ZERO", "HZ", "ASPH", "PEG", "ASYNC", "ORAC", "TOKOS", "PCOMP", "LQDS", "DEMI", "RBTQ", "OBOL"]
+rpc = RpcClient(cfg.chain.rpc_urls, timeout=20, max_retries=4)
+CRE = {"HZ": "0x21f2296dc05d13f62a79d73a6d8e5f3e35b89f90", "ZERO": "0x2204b30d53fcb9f7a99979dd7bfe39ebcce342c8",
+       "SELENE": "0xd18fdcc2c25a7aeff3eaeab4699a32440000614b", "AGENT": "0xb500c0492501bb446ffeaa482b841b43644b1ddd",
+       "AMPH": "0x48a73dff311eccc7003b1389ca105698f9e42321", "TWIN": "0xe34afaabf3d7bbf22710d7027c0bcc09857a0a47",
+       "CURA": "0x07055b252ca72df672f7f6b03aca25c78fe58e39", "CEOS": "0x6a6f607cdd426f738be281c36adb262608721c44",
+       "WIRE-a": "0x6d12334e735636ed00b1cc18ba95bb3920d75d6d", "WIRE-b": "0x87fa91cc9c354b522fbc65a67d7241b6370558e3",
+       "FIX": "0x75d67c37fd4db969688a80f167fff6b167ea5126", "SCORE": "0xb6cdfb249f15046514d9bef4f117f88924a99acb",
+       "APOGEE": "0xffac2e4bb64abbe03adb652a96eab5bec56dba0f", "EL3-PERP": "0x38037cafa600ea3423572ec9a5909e6d2c0f7e56",
+       "RBTQ": "0xe1485e45aed603767413405dd2bc8adaa8120adb", "FUNDER": "0x0af518dad4da0339aad6870419b0d1126d16cd69"}
 
 
-def out(tag, *a):
-    print(f"{tag}|" + " ".join(str(x) for x in a), flush=True)
-
-
-with eng.connect() as c:
-    toks = c.execute(sa.text(
-        "SELECT address, symbol, name, launched_at FROM token_profiles WHERE chain_id = :c "
-        "AND launchpad = 'montra' AND launched_at >= '2026-11-20' ORDER BY launched_at"),
-        {"c": cfg.chain.chain_id}).mappings().all()
-out("WINDOW", len(toks), "montra tokens since 11-20")
-cards = {}
-for i, tk in enumerate(toks):
-    cd = market.montra.card(tk["address"])
-    if isinstance(cd, dict):
-        cards[tk["address"]] = (tk, cd)
-    if i % 20 == 19:
-        time.sleep(0.5)
-out("CARDS", len(cards), f"{time.time()-T0:.0f}s")
-
-listed = {a: v for a, v in cards.items() if str(v[0]["symbol"] or "").upper().lstrip("$") in LIST}
-out("LISTED", len(listed))
-head = int(rpc.call("eth_blockNumber", []), 16)
-
-
-def funder(addr):
-    """Block where `addr` first held HYPE (bisection on archive balance), and the tx sender
-    that paid it in that block, if it was a plain transfer."""
-    try:
-        if int(rpc.call("eth_getBalance", [addr, hex(1)]), 16) > 0:
-            return None
-    except Exception as e:  # noqa: BLE001
-        return f"no-archive:{type(e).__name__}"
-    lo, hi = 1, head
-    if int(rpc.call("eth_getBalance", [addr, hex(hi)]), 16) == 0 and \
-            int(rpc.call("eth_getTransactionCount", [addr, hex(hi)]), 16) == 0:
-        return None
-    while hi - lo > 1:
-        mid = (lo + hi) // 2
-        bal = int(rpc.call("eth_getBalance", [addr, hex(mid)]), 16)
-        n = int(rpc.call("eth_getTransactionCount", [addr, hex(mid)]), 16)
-        if bal > 0 or n > 0:
-            hi = mid
-        else:
-            lo = mid
-    blk = rpc.call("eth_getBlockByNumber", [hex(hi), True]) or {}
-    for tx in blk.get("transactions") or []:
-        if str(tx.get("to") or "").lower() == addr and int(tx.get("value") or "0x0", 16) > 0:
-            return f"{tx['from'].lower()} {int(tx['value'],16)/1e18:.3f}H blk{hi}"
-    return f"contract/internal blk{hi}"
-
-
-creators, recips, bundles = collections.defaultdict(list), collections.defaultdict(list), collections.defaultdict(list)
-for a, (tk, cd) in cards.items():
-    creators[str(cd.get("creator") or "").lower()].append(a)
-    recips[str(cd.get("recipient") or "").lower()].append(a)
-fund_cache = {}
-for a, (tk, cd) in sorted(listed.items(), key=lambda kv: str(kv[1][0]["launched_at"])):
-    cr = str(cd.get("creator") or "").lower()
-    rc = str(cd.get("recipient") or "").lower()
-    meta = cd.get("metadata") or {}
-    bwal = []
-    try:
-        r = rpc.call("eth_getTransactionReceipt", [cd.get("launchTx")]) or {}
-        launcher = str(r.get("from") or "").lower()
-        for lg in r.get("logs") or []:
-            tp = lg.get("topics") or []
-            if lg.get("address", "").lower() == a and len(tp) == 3 and tp[0] == TR and "0x" + tp[1][-40:] == PM:
-                bwal.append("0x" + tp[2][-40:])
-    except Exception:  # noqa: BLE001
-        launcher = "?"
-    for w in bwal:
-        bundles[w].append(a)
-    if cr and cr not in fund_cache:
+def call(m, p):
+    for i in range(6):
         try:
-            fund_cache[cr] = funder(cr)
-        except Exception as e:  # noqa: BLE001
-            fund_cache[cr] = f"err:{type(e).__name__}"
-    try:
-        nonce = int(rpc.call("eth_getTransactionCount", [cr, "latest"]), 16)
-    except Exception:  # noqa: BLE001
-        nonce = "?"
-    out("TOKEN", tk["symbol"], a, f"{tk['launched_at']:%m-%d %H:%M}", f"name={tk['name']}",
-        f"creator={cr} nonce={nonce} launcher={launcher}", f"recipient={rc}({cd.get('recipientKind')})",
-        f"fee={(cd.get('pool') or {}).get('totalFeePips')}", f"mc=${float(cd.get('marketCapUsd') or 0):,.0f}",
-        f"holders={cd.get('holders')}", f"bundle={len(bwal)}",
-        f"site={meta.get('website')}", f"x={meta.get('twitter')}", f"tg={meta.get('telegram')}")
-    out("FUND", tk["symbol"], cr, fund_cache.get(cr))
-    out("DESC", tk["symbol"], str(cd.get("description") or "")[:160].replace("\n", " "))
+            return rpc.call(m, p)
+        except Exception:  # noqa: BLE001
+            time.sleep(1.5 * (i + 1))
+    raise RuntimeError(m)
 
-# links: shared creators / recipients / funders / bundle wallets, across ALL window tokens
-lc = {str(v[1].get("creator") or "").lower() for v in listed.values()}
-lr = {str(v[1].get("recipient") or "").lower() for v in listed.values()}
-lf = collections.defaultdict(list)
-for cr in lc:
-    f = fund_cache.get(cr)
-    if f and f.startswith("0x"):
-        lf[f.split()[0]].append(cr)
-for f, crs in lf.items():
-    out("FUNDER", f, "funded", len(crs), "listed creators:", " ".join(c[:10] for c in crs))
-sym = {a: v[0]["symbol"] for a, v in cards.items()}
-for cr in lc:
-    out("CREATOR_ALL", cr[:12], "launched", len(creators[cr]), ":", ",".join(sym[a] or "?" for a in creators[cr]))
-for rc in lr:
-    if rc:
-        out("RECIP_ALL", rc[:12], "receives fees of", len(recips[rc]), ":", ",".join(sym[a] or "?" for a in recips[rc]))
-shared_b = {w: ts for w, ts in bundles.items() if len(ts) >= 2}
-for w, ts in sorted(shared_b.items(), key=lambda kv: -len(kv[1]))[:20]:
-    out("BUNDLE_SHARED", w, len(ts), ",".join(sym.get(a) or "?" for a in ts))
-# other window tokens whose creator was funded by the same funders (check unlisted creators cheaply: only same-recipient/creator hits)
-extra = set()
-for a, (tk, cd) in cards.items():
-    if a in listed:
-        continue
-    if str(cd.get("creator") or "").lower() in lc or str(cd.get("recipient") or "").lower() in (lr - {""}):
-        extra.add(a)
-out("EXTRA_SAME_CREATOR_OR_RECIPIENT", len(extra), ",".join(f"{sym[a]}:{a[:10]}" for a in extra))
-# our tracked wallets that traded many listed tokens early
-with eng.connect() as c:
-    rows = c.execute(sa.text(
-        "SELECT wallet, count(DISTINCT token) n, sum(CASE WHEN kind='BUY' THEN hype_wei ELSE 0 END)/1e18 b, "
-        "sum(CASE WHEN kind='SELL' THEN hype_wei ELSE 0 END)/1e18 s FROM trades WHERE chain_id=:c AND token = ANY(:t) "
-        "AND kind IN ('BUY','SELL') GROUP BY wallet HAVING count(DISTINCT token) >= 4 ORDER BY 2 DESC LIMIT 15"),
-        {"c": cfg.chain.chain_id, "t": list(listed)}).mappings().all()
-for r in rows:
-    out("TRADER", r["wallet"], "tokens", r["n"], f"buy {float(r['b'] or 0):.1f}H sell {float(r['s'] or 0):.1f}H")
-    # paper book exposure
-with eng.connect() as c:
-    pb = c.execute(sa.text("SELECT value->>'v' FROM service_state WHERE key LIKE 'paper:%' ORDER BY updated_at DESC LIMIT 1")).scalar()
-import json  # noqa: E402
-if pb:
-    b = json.loads(pb)
-    out("PAPER_OPEN", ",".join(f"{p['symbol']}:{p['token'][:10]}" for p in b["open"].values()))
-    out("PAPER_CLOSED_LISTED", ",".join(f"{c_['symbol']}:{c_['pnl']:+.2f}" for c_ in b["closed"] if c_["token"] in listed))
-out("DONE", f"{time.time()-T0:.0f}s")
+
+head = int(call("eth_blockNumber", []), 16)
+
+
+def used(a, b):
+    return int(call("eth_getBalance", [a, hex(b)]), 16) > 0 or int(call("eth_getTransactionCount", [a, hex(b)]), 16) > 0
+
+
+for name, a in CRE.items():
+    try:
+        lo, hi = 1, head
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if used(a, mid):
+                hi = mid
+            else:
+                lo = mid
+            time.sleep(0.05)
+        blk = call("eth_getBlockByNumber", [hex(hi), True]) or {}
+        src = "contract/internal"
+        for tx in blk.get("transactions") or []:
+            if str(tx.get("to") or "").lower() == a and int(tx.get("value") or "0x0", 16) > 0:
+                src = f"{tx['from'].lower()} {int(tx['value'], 16) / 1e18:.3f}H"
+        ts = int(blk.get("timestamp", "0x0"), 16)
+        print(f"FUND|{name}|{a}|{src}|blk{hi}|{time.strftime('%m-%d %H:%M', time.gmtime(ts))}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"FUND|{name}|{a}|err {e}", flush=True)
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
