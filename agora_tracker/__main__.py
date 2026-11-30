@@ -69,8 +69,22 @@ class Tracker:
             min_liquidity_hype=ic.launch_min_liquidity_hype, delay_s=ic.launch_delay_s,
         ) if ic.launch_watch else None
         self._next_launch = 0.0
-        self.thesis = None
         al = cfg.alerts
+        self.serial = None
+        self._serial_stop = threading.Event()
+        if al.serial and not dry_run:
+            from .market import UA, MontraMarket
+            from .serial import SerialTracer
+            sess = requests.Session()
+            sess.headers.update({"user-agent": UA, "accept": "application/json"})
+            montra = MontraMarket(cfg.market, sess)
+            self.serial = SerialTracer(
+                self.store, montra.card,
+                # own client: archive reads at a gentle pace, never the indexer's rotation
+                RpcClient(c.rpc_urls, 10.0, 2, c.rpc_batch_size, expected_chain_id=c.chain_id),
+                min_launches=al.serial_min_launches, backfill_days=al.serial_backfill_days,
+                hype_usd=self.market.hype_usd)
+        self.thesis = None
         if al.thesis:
             from .thesis import ThesisBuilder, WebChecker
             self.thesis = ThesisBuilder(
@@ -82,7 +96,8 @@ class Tracker:
                           expected_chain_id=c.chain_id, item_retry_waits=(), http_429_waits=()),
                 tracked=lambda: self.tracked, muted=cfg.tracking.muted_wallets,
                 repeat_s=al.thesis_repeat_s, budget_s=al.thesis_budget_s,
-                web=WebChecker() if al.thesis_web else None, web_wait_s=al.thesis_web_wait_s)
+                web=WebChecker() if al.thesis_web else None, web_wait_s=al.thesis_web_wait_s,
+                serial=self.serial)
         self.notifier = Notifier(self.store, cfg.telegram, dry_run, renderer=self.render_alert,
                                  suppress_tokens=cfg.alerts.telegram_mute_tokens,
                                  suppress_launchpads=cfg.alerts.telegram_mute_launchpads,
@@ -92,7 +107,8 @@ class Tracker:
         if cfg.paper.enabled and not dry_run:
             from .paperbook import PaperBook
             self.paper = PaperBook(self.store, cfg.paper, cfg.market, self.market.hype_usd,
-                                   tz=cfg.ui.timezone)
+                                   tz=cfg.ui.timezone,
+                                   serial_note=self.serial.text if self.serial else None)
             self.engine.trade_listeners.append(self.paper.on_trade)
         lb = cfg.leaderboard
         self.leaderboard = HttpLeaderboard(lb) if lb.enabled and lb.url else None
@@ -183,6 +199,7 @@ class Tracker:
         log.info("shutdown requested")
         self._stop = True
         self._paper_stop.set()
+        self._serial_stop.set()
         web = getattr(getattr(self, "thesis", None), "web", None)
         if web is not None:
             web.close()          # drop queued site checks so shutdown never waits on them
@@ -443,6 +460,9 @@ class Tracker:
         self.refresh_leaderboard()
         if not self.tracked:
             log.warning("no wallets tracked: configure leaderboard.url or watchlist_file")
+        if self.serial is not None and not once:
+            threading.Thread(target=self.serial.run, args=(self._serial_stop,),
+                             name="serial-launchers", daemon=True).start()
         if self.paper is not None and not once:
             threading.Thread(target=self.paper.run, args=(self._paper_stop,), name="paper-book",
                              daemon=True).start()

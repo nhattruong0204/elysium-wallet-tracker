@@ -102,6 +102,7 @@ class Facts:
     others_held_pct: float | None = None    # what they hold now
     others_held_exact: bool = False         # every one of them was checked
     creator_pct: float | None = None        # what the creator holds now
+    serial: str | None = None               # serial-launcher warning (serial.py), as worded
     # the project's own pages
     site_lists_ca: bool | None = None
     site_ca_soon: bool | None = None
@@ -175,6 +176,10 @@ def compose(f: Facts) -> tuple[list[Line], list[Line]]:
         elif f.net_24h <= -NET_HYPE:
             bear.append(Line("tracked_outflow", 80,
                              f"Tracked wallets net sold {_hype(-f.net_24h)} HYPE in 24 h"))
+
+    # who paid for the creator (serial.py): one wallet behind many launches
+    if f.serial:
+        bear.append(Line("serial_launcher", 97, f.serial))
 
     # the launch transaction
     if f.others_held_pct is not None and f.others_held_pct >= 5:
@@ -674,8 +679,9 @@ class ThesisBuilder:
                  web: WebChecker | None = None, web_wait_s: float = 1.5,
                  db_cache_s: float = 120.0, chain_cache_s: float = 600.0,
                  cooldown_s: float = 60.0, clock: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time):
+                 wall: Callable[[], float] = time.time, serial: Any = None):
         self.store, self.market, self.rpc = store, market, rpc
+        self.serial = serial                # serial.SerialTracer: reads only, traces elsewhere
         self.tracked, self.muted = tracked, frozenset(a.lower() for a in muted)
         self.repeat_s, self.budget_s = repeat_s, budget_s
         self.web, self.web_wait_s = web, web_wait_s
@@ -715,6 +721,8 @@ class ThesisBuilder:
         if card:
             apply_card(f, card)
         self._from_db(f, token, card, info)
+        if self.serial is not None and (card is not None or (info and is_montra(info))):
+            f.serial = _safe(lambda: self.serial.text(token))
         if card and self.clock() < deadline:
             self._from_chain(f, token, card, deadline)
         if self.web is not None:

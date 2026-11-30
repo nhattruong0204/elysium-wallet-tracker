@@ -129,6 +129,12 @@ class AlertConfig:
     thesis_repeat_s: float = 21600.0    # full block once per token per window, then one line
     thesis_budget_s: float = 2.5        # chain reads stop once an alert has spent this long
     thesis_web_wait_s: float = 1.5      # the first alert of a token waits this long for its site
+    # Serial-launcher warning (serial.py): trace who funded each Montra creator; when that
+    # wallet funded >= serial_min_launches launches, the 🧠 block and the paper book's BUY
+    # card say so. Warning only: nothing is skipped. ALERTS_SERIAL=off stops the tracer.
+    serial: bool = True
+    serial_min_launches: int = 3
+    serial_backfill_days: float = 14.0
 
 
 @dataclass
@@ -582,6 +588,8 @@ def load_config(path: str | Path) -> Config:
         alerts.thesis = False
     if os.environ.get("ALERTS_THESIS_WEB", "").strip().lower() in ("off", "0", "false", "no"):
         alerts.thesis_web = False
+    if os.environ.get("ALERTS_SERIAL", "").strip().lower() in ("off", "0", "false", "no"):
+        alerts.serial = False
     env_kinds = os.environ.get("ALERTS_KINDS", "").replace(",", " ").upper().split()
     alerts.alert_kinds = env_kinds or [str(k).upper() for k in alerts.alert_kinds]
     bad = sorted(set(alerts.alert_kinds) - set(ALERT_KINDS))
