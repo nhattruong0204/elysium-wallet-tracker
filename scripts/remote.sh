@@ -698,6 +698,68 @@ PY
     consensus_state
     tracker_alive
     ;;
+  wallet-probe)
+    # Read-only: serial-launcher tracer results, last 14 days.
+    need_docker
+    rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
+    cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
+"""Read-only: what the serial-launcher tracer has found over the last 14 days."""
+import sqlalchemy as sa
+
+from agora_tracker.config import load_config
+from agora_tracker.dburl import resolve_database_url
+
+cfg = load_config("/config/config.yaml")
+eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
+C = cfg.chain.chain_id
+
+
+def out(tag, *a):
+    print(f"{tag}|" + " ".join(str(x) for x in a), flush=True)
+
+
+with eng.connect() as c:
+    q = lambda s, **k: c.execute(sa.text(s), {"c": C, **k})  # noqa: E731
+    out("LAUNCHES14", q("SELECT count(*) FROM token_profiles WHERE chain_id=:c AND launchpad='montra' AND launched_at >= now() - interval '14 days'").scalar())
+    out("UNTRACED14", q("SELECT count(*) FROM token_profiles p WHERE chain_id=:c AND launchpad='montra' AND launched_at >= now() - interval '14 days' AND NOT EXISTS (SELECT 1 FROM service_state s WHERE s.key='launchfund:'||p.address)").scalar())
+    for r in q("SELECT coalesce(value->>'kind','?') k, (value->>'service') IS NOT NULL svc, count(*) n FROM service_state WHERE key LIKE 'launchfund:%' GROUP BY 1,2 ORDER BY 3 DESC"):
+        out("KIND", r.k, "service" if r.svc else "", r.n)
+    out("FIRST_LAST", *q("SELECT min(updated_at), max(updated_at) FROM service_state WHERE key LIKE 'launchfund:%'").one())
+    rate = q("SELECT hype_usd::float FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1").scalar() or 0
+    rows = q("""
+      WITH r AS (SELECT value->>'token' tok, value->>'funder' f, value->>'creator' cr,
+                        (value->>'launched_at')::float at, (value->>'amount')::float amt
+                 FROM service_state WHERE key LIKE 'launchfund:%' AND value->>'kind'='transfer'
+                 AND value->>'service' IS NULL),
+      g AS (SELECT f, count(*) n, count(DISTINCT cr) creators, min(at) a0, max(at) a1,
+                   mode() WITHIN GROUP (ORDER BY round(amt::numeric,3)) amt_mode,
+                   array_agg(tok) toks FROM r GROUP BY f HAVING count(*) >= 3)
+      SELECT g.*, (SELECT count(*) FROM unnest(g.toks) t(x) JOIN LATERAL (SELECT mcap_hype FROM token_market_snapshots s
+                    WHERE s.chain_id=:c AND s.token=t.x ORDER BY captured_at DESC LIMIT 1) m ON true) known,
+                  (SELECT count(*) FROM unnest(g.toks) t(x) JOIN LATERAL (SELECT mcap_hype FROM token_market_snapshots s
+                    WHERE s.chain_id=:c AND s.token=t.x ORDER BY captured_at DESC LIMIT 1) m ON true
+                    WHERE m.mcap_hype * :rate < 5000) dead,
+                  (SELECT string_agg(coalesce(p.symbol,'?'), ',' ORDER BY p.launched_at) FROM unnest(g.toks) t(x)
+                    JOIN token_profiles p ON p.chain_id=:c AND p.address=t.x) syms
+      FROM g ORDER BY n DESC""", rate=rate).mappings().all()
+    out("CLUSTERS_FUNDER", len(rows), "tokens", sum(r["n"] for r in rows))
+    for r in rows:
+        out("CL", r["f"], f"n={r['n']}", f"creators={r['creators']}", f"amt={r['amt_mode']}",
+            f"known={r['known']} dead={r['dead']}", (r["syms"] or "")[:300])
+    cr = q("""SELECT value->>'creator' cr, count(*) n, string_agg(coalesce(p.symbol,'?'), ',') syms
+              FROM service_state s LEFT JOIN token_profiles p ON p.chain_id=:c AND p.address = s.value->>'token'
+              WHERE key LIKE 'launchfund:%' AND value ? 'creator' GROUP BY 1 HAVING count(*) >= 3 ORDER BY 2 DESC""").mappings().all()
+    out("CLUSTERS_CREATOR", len(cr), "tokens", sum(r["n"] for r in cr))
+    for r in cr[:15]:
+        out("CC", r["cr"], f"n={r['n']}", (r["syms"] or "")[:200])
+    svc = q("""SELECT value->>'funder' f, count(*) n FROM service_state WHERE key LIKE 'launchfund:%'
+               AND value->>'service' IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 5""").all()
+    for f, n in svc:
+        out("SERVICE_FUNDER", f, n)
+PY_THESIS
+    timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
+    rm -rf /tmp/elysium-probe
+    ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
     ;;

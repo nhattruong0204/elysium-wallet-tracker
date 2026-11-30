@@ -7,7 +7,7 @@ chain:
   # 50-wallet x 2,000-block filtered search, history back to 11-03 and a 10-call batch.
   #   rpc.elysium.kinetiq.xyz  Kinetiq's official public RPC: all checks pass, 198 ms
   #   rpc.agoradex.app         Agora: all checks pass, 287 ms, best head
-  #   rpc.thekleos.pro         Kleos: passes, 711 ms, rate-limits log searches; shutting down
+  #   rpc.thekleos.pro         Kleos: stopped answering 2026-11-30 (connection refused); removed
   #   rpc-live.elyspump.com    ElysPump: 502s, flapping (skipped by the head check)
   # Not usable: rpc-live.boxa.club ("verified RPC service temporarily unavailable"),
   # elysium-rpc.publicnode.com (refuses address-less log searches), elysium.drpc.org (free
@@ -17,7 +17,6 @@ chain:
   rpc_urls:
     - https://rpc.elysium.kinetiq.xyz     # Kinetiq (official public RPC, Conduit)
     - https://rpc.agoradex.app            # Agora
-    - https://rpc.thekleos.pro/rpc        # Kleos: shutdown announced 2026-11-28; remove once it stops answering
     - https://rpc-live.elyspump.com       # ElysPump
   chain_id: 99901              # Elysium mainnet. The tracker refuses to run on a mismatch.
   poll_interval_s: 5           # live nodes produce blocks continuously (~1s)
