@@ -86,6 +86,24 @@ def funding_of(rpc: Any, addr: str, launch_block: int | None, head: int,
     return {"kind": "internal", "block": hi, "funded_at": ts}
 
 
+ARCHIVE_PROBE_ADDR = "0x0af518dad4da0339aad6870419b0d1126d16cd69"   # any address: state, not value
+
+
+def archive_urls(urls: list[str], client: Callable[[list[str]], Any], block: int = 1_000_000
+                 ) -> list[str]:
+    """The endpoints that answer a balance read at an old block. On 2026-11-30 only Kinetiq's
+    did: Agora's prunes old state ("missing trie node"), ElysPump 502s, Kleos is gone. A
+    tracer that rotated onto a pruned node failed every trace."""
+    ok = []
+    for u in urls:
+        try:
+            client([u]).call("eth_getBalance", [ARCHIVE_PROBE_ADDR, hex(block)])
+            ok.append(u)
+        except Exception as e:  # noqa: BLE001 - not an archive endpoint (or down right now)
+            log.info("serial: %s cannot serve old state (%s)", u, type(e).__name__)
+    return ok
+
+
 class _Patient:
     """The tracer's RPC: each call retried with growing waits. A trace is ~30 calls in a row
     on public endpoints that rate-limit and rotate; one transient error must not fail it
@@ -113,9 +131,13 @@ class SerialTracer:
                  hype_usd: Callable[[], float | None] = lambda: None,
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
                  retry_waits: tuple[float, ...] = (1.0, 3.0, 9.0), max_attempts: int = 5,
-                 retry_after_s: float = 1800.0, sleep: Callable[[float], None] = time.sleep):
+                 retry_after_s: float = 1800.0, sleep: Callable[[float], None] = time.sleep,
+                 archive: Callable[[], Any] | None = None):
         self.store, self.card = store, card
         self.rpc = _Patient(rpc, retry_waits, sleep)
+        # archive(): re-picks the endpoints that serve old state and swaps them into `rpc`;
+        # returns None when none can. Without it `rpc` is used as given (tests).
+        self.archive = archive
         self.max_attempts, self.retry_after_s = max_attempts, retry_after_s
         self.min_launches, self.backfill_days = min_launches, backfill_days
         self.pause_s, self.call_pause_s, self.service_nonce = pause_s, call_pause_s, service_nonce
@@ -215,7 +237,15 @@ class SerialTracer:
 
     def run(self, stop: threading.Event) -> None:
         log.info("serial launcher tracer started (backfill %g days)", self.backfill_days)
+        next_check = 0.0
         while not stop.is_set():
+            if self.archive is not None and self.clock() >= next_check:
+                urls = self.archive()       # (re)pick archive endpoints every hour
+                next_check = self.clock() + 3600
+                if urls is None:
+                    stop.wait(300)          # none can serve old state now: try again later
+                    next_check = 0.0
+                    continue
             token = None
             try:
                 token = self._next()

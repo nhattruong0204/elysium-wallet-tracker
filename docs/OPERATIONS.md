@@ -648,6 +648,8 @@ Evidence behind the rules, from the nine tokens checked by hand: `docs/wiki/Toke
 
 **What gets traced:** tokens an alert or the paper book asked about go first, then new Montra launches, then a 14-day backfill. Records are `launchfund:<token>` rows in `service_state`; there is no schema change, and the public dashboard view does not expose them.
 
+**Archive endpoints only.** The trace reads old state, and on 2026-11-30 only Kinetiq's endpoint served it: Agora's prunes it ("missing trie node"), ElysPump 502s and Kleos is gone. The tracer checks every configured endpoint at start and every hour, and uses only the ones that answer an old-block balance read. If none does, it pauses for 5 min and checks again. A failed trace, including a "no Montra card" (the card read can fail transiently), is retried after 30 min, up to 5 times.
+
 **Not counted as serial:**
 - Funders that are contracts, or that have a nonce above 5,000, are recorded but never cluster, so a bridge or exchange cannot flag everyone.
 - Paid by a contract call: no funder is named.
