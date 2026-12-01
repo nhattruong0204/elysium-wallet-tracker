@@ -42,6 +42,15 @@ A missing field means unknown, never zero or false.
 6. **Update the strategy log**: hypothesis status, evidence, and a proposal when one is earned.
 7. **Rewrite `analysis/watch.txt`**, commit and push (rebase and retry on a race), then send a short notification.
 
+The arithmetic is code, not prose. `analysis/tools/score.py` (standard-library Python, on the `reports` branch) does the deterministic part:
+- R1 classification;
+- picks.jsonl lines;
+- checkpoint scoring;
+- the scorecard with Wilson intervals;
+- the watch list.
+
+The analyst writes the script on its first run and reuses it after that, so every window is measured the same way. A change to the script gets a dated line in the strategy log. The analyst's own judgement covers the rest: themes, why a token draws money, the picks with their theses, and the paper-book review.
+
 ## Rule version R1 (from the 2026-12-01 study, fitted in-sample)
 
 Source: `docs/wiki/Hot-tokens-review-2026-12-01.md` (869 Montra launches, 17 Nov to 1 Dec).
