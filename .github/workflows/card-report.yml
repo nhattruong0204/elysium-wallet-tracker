@@ -3,6 +3,9 @@ name: card-report
 # Every 4 hours: a markdown recap of every token that got a Telegram card in the window
 # (first card, market cap at the card, ATH, now, tracked wallets still holding), committed to
 # the `reports` branch: reports/latest.md, reports/<date>/<HHMM>.md and an index in README.md.
+# Next to each recap, reports/<date>/<HHMM>.json (and latest.json) carries the same tokens with
+# flow, launch-funding, Montra card and paper-book fields for the 4-hourly market analyst, which
+# writes under analysis/ on the same branch.
 #
 # Read-only on the VPS: scripts/card_report.py is uploaded and run once in a throwaway tracker
 # container with read-only database transactions. The report never reaches this job's (public)
@@ -79,6 +82,17 @@ jobs:
           echo "SSH_TARGET=$VPS_USER@$VPS_HOST" >> "$GITHUB_ENV"
           echo "SSH_PORT=$PORT" >> "$GITHUB_ENV"
 
+      - name: Read the analyst's watch list
+        # analysis/watch.txt on the reports branch: token addresses the 4-hourly analyst picked and
+        # still scores. They are priced in the JSON even in windows where they got no card.
+        run: |
+          WATCH=""
+          if git fetch -q --depth=1 origin reports 2>/dev/null && git cat-file -e FETCH_HEAD:analysis/watch.txt 2>/dev/null; then
+            WATCH=$(git show FETCH_HEAD:analysis/watch.txt | tr 'A-F' 'a-f' | grep -oE '^0x[0-9a-f]{40}' | awk '!s[$0]++' | head -120 | paste -sd, -)
+          fi
+          echo "watch list: $(printf '%s' "$WATCH" | tr ',' '\n' | grep -c . || true) tokens"
+          echo "WATCH=$WATCH" >> "$GITHUB_ENV"
+
       - name: Build the report on the VPS (read-only)
         env:
           SSHPASS: ${{ secrets.VPS_PASSWORD }}
@@ -96,9 +110,20 @@ jobs:
           ssh_ "set -u; export COMPOSE_PROJECT_NAME=elysium; cd '$DIR' || exit 1
                 d=\$(mktemp -d /tmp/card-report.XXXXXX); chmod 755 \$d; cat > \$d/run.py; chmod 644 \$d/run.py
                 rc=0; timeout 600 docker compose run -T --rm --no-deps -e PYTHONPATH=/app \
-                  -v \$d:/r:ro --entrypoint python tracker /r/run.py --hours '$HOURS' --until '$UNTIL' || rc=\$?
-                rm -rf \$d; exit \$rc" < scripts/card_report.py > "$RUNNER_TEMP/report.md" 2> "$RUNNER_TEMP/report.err" \
+                  -v \$d:/r:ro --entrypoint python tracker /r/run.py --hours '$HOURS' --until '$UNTIL' --watch '$WATCH' || rc=\$?
+                rm -rf \$d; exit \$rc" < scripts/card_report.py > "$RUNNER_TEMP/report.out" 2> "$RUNNER_TEMP/report.err" \
             || { echo "report failed; last diagnostics:"; tail -5 "$RUNNER_TEMP/report.err" | cut -c1-200; exit 1; }
+          # stdout = the markdown, then a marker line and one line of JSON for the 4-hourly analyst
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json, sys
+          d = sys.argv[1]
+          raw = open(f"{d}/report.out", encoding="utf-8").read()
+          md, _, js = raw.partition("<!-- card-report-json -->\n")
+          open(f"{d}/report.md", "w", encoding="utf-8").write(md)
+          if js.strip():
+              json.loads(js)                       # must parse, or nothing is published
+              open(f"{d}/report.json", "w", encoding="utf-8").write(js)
+          PY
           head -1 "$RUNNER_TEMP/report.md" | grep -q '^# Card recap · ' || { echo "unexpected output; not publishing"; exit 1; }
           echo "report: $(wc -l < "$RUNNER_TEMP/report.md") lines, $(wc -c < "$RUNNER_TEMP/report.md") bytes (content not shown)"
 
@@ -119,11 +144,19 @@ jobs:
           mkdir -p "reports/$(dirname "$stamp")"
           cp "$RUNNER_TEMP/report.md" "reports/$stamp.md"
           cp "$RUNNER_TEMP/report.md" reports/latest.md
+          if [ -f "$RUNNER_TEMP/report.json" ]; then
+            cp "$RUNNER_TEMP/report.json" "reports/$stamp.json"
+            cp "$RUNNER_TEMP/report.json" reports/latest.json
+          fi
           {
             echo "# Card recaps"
             echo
             echo "Every token that got a Telegram card, in 4-hour windows (UTC+7). Newest first; [latest](reports/latest.md)."
             echo
+            if [ -f analysis/latest.md ]; then
+              echo "Market analysis after each recap: [latest](analysis/latest.md) · [pick scorecard](analysis/scorecard.md) · [paper strategy log](analysis/strategy.md)."
+              echo
+            fi
             find reports -mindepth 2 -name '*.md' | sort -r | head -180 | while read -r f; do
               echo "- [$(basename "$(dirname "$f")") $(basename "$f" .md | sed 's/^\(..\)/\1:/')]($f)"
             done
@@ -131,7 +164,12 @@ jobs:
           git add README.md reports
           if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
           git commit -q -m "card recap $stamp (UTC+7)"
-          git push -q origin HEAD:reports
+          # The analyst also pushes here (analysis/ only), so rebase and retry on a race.
+          for i in 1 2 3; do
+            git push -q origin HEAD:reports && break
+            [ "$i" = 3 ] && { echo "push failed"; exit 1; }
+            sleep $((i * 5)); git fetch -q origin reports && git rebase -q FETCH_HEAD
+          done
           echo "published reports/$stamp.md"
           echo "STAMP=$stamp" >> "$GITHUB_ENV"
           echo "published=1" >> "$GITHUB_OUTPUT"

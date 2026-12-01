@@ -710,7 +710,7 @@ from agora_tracker.cards import wants_thesis
 try:
     eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
     with eng.connect() as c:
-        since = c.execute(sa.text("SELECT now() - interval '15 minutes'")).scalar()
+        since = c.execute(sa.text("SELECT now() - interval '40 minutes'")).scalar()
         anchors = c.execute(sa.text(
             "SELECT key, value, updated_at FROM service_state WHERE key LIKE 'tganchor:%' ORDER BY updated_at")).all()
         rows = c.execute(sa.text(

@@ -13,8 +13,11 @@ so scheduled windows join up even when GitHub starts the job late.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import re
 import sys
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -28,6 +31,10 @@ LOCAL = timezone(timedelta(hours=7), "UTC+7")      # the owner's time zone (Bang
 STALE_S = 30 * 60                                   # a "now" snapshot older than this is marked
 NEAR_S = 20 * 60                                    # card-time snapshot search radius
 MONTRA = "https://montramarkets.xyz/token/{}"
+JSON_MARK = "<!-- card-report-json -->"        # after the markdown: one line of JSON for the analyst
+ALIAS = (0x1111 << 144) + 0x1111               # bridge address alias (funder = creator + ALIAS)
+CARD_BUDGET_S = 90.0
+WATCH_MAX = 120         # analyst picks still being scored (72 h at up to ~5 per window is ~90)                           # Montra card reads per run
 
 
 @dataclass
@@ -88,8 +95,9 @@ def tracked_wallets(c: sa.Connection, chain_id: int, blocked: set[str]) -> set[s
 
 
 def collect(c: sa.Connection, chain_id: int, since: datetime, until: datetime,
-            tracked: set[str]) -> list[Row]:
-    """One Row per token that got at least one delivered card in [since, until)."""
+            tracked: set[str], watch: tuple[str, ...] = ()) -> list[Row]:
+    """One Row per token that got at least one delivered card in [since, until), plus a
+    card-less Row for each `watch` token (the analyst's open picks, scored in the JSON only)."""
     rows: dict[str, Row] = {}
     firsts: dict[str, dict[str, Any]] = {}
     for when, p in c.execute(sa.text(
@@ -109,6 +117,8 @@ def collect(c: sa.Connection, chain_id: int, since: datetime, until: datetime,
         if r.first_at is None:
             r.first_at, r.first_label = when, lab
             firsts[tok] = p
+    for w in watch:
+        rows.setdefault(w.lower(), Row(token=w.lower()))
     if not rows:
         return []
     toks = list(rows)
@@ -141,7 +151,7 @@ def collect(c: sa.Connection, chain_id: int, since: datetime, until: datetime,
         if rate_now:
             r.now_usd = m * rate_now
         r.now_age_s = (until - at).total_seconds() if at <= until else 0.0
-        fp = fill_price_hype(firsts[tok])
+        fp = fill_price_hype(firsts.get(tok, {}))
         if fp and p:
             mc = fp * m / p
             rt = rate_at(r.first_at) if r.first_at else rate_now
@@ -188,6 +198,160 @@ def collect(c: sa.Connection, chain_id: int, since: datetime, until: datetime,
     return list(rows.values())
 
 
+# ---------------------------------------------------------------- analyst sidecar (JSON)
+def extras(c: sa.Connection, chain_id: int, since: datetime, until: datetime,
+           tracked: set[str], rows: list[Row]) -> dict[str, dict[str, Any]]:
+    """Per-token facts for the 4-hourly analysis: tracked flows in the window, tracked buyers in
+    the token's first hour (the strongest outcome signal in the 2026-12-01 study), market cap
+    at the window's start, and the serial-launcher record."""
+    toks = [r.token for r in rows]
+    out: dict[str, dict[str, Any]] = {t: {} for t in toks}
+    if not toks:
+        return out
+    tl = sorted(tracked)
+    q = lambda sql, **kw: c.execute(sa.text(sql), {"c": chain_id, "a": toks, "w": tl, **kw})  # noqa: E731
+    for tok, kind, n, hype in q(
+            "SELECT token, kind, count(DISTINCT wallet), coalesce(sum(hype_wei), 0)::float / 1e18 "
+            "FROM trades WHERE chain_id = :c AND token = ANY(:a) AND wallet = ANY(:w) "
+            "AND kind IN ('BUY', 'SELL') AND block_time >= :s AND block_time < :u GROUP BY token, kind",
+            s=since, u=until):
+        k = "buy" if kind == "BUY" else "sell"
+        out[tok][f"tracked_{k}ers_window"] = n
+        out[tok][f"tracked_{k}_hype_window"] = round(hype, 2)
+    for tok, n in q(
+            "SELECT t.token, count(DISTINCT t.wallet) FROM trades t JOIN token_profiles p "
+            "ON p.chain_id = t.chain_id AND p.address = t.token WHERE t.chain_id = :c AND t.token = ANY(:a) "
+            "AND t.wallet = ANY(:w) AND t.kind = 'BUY' AND p.launched_at IS NOT NULL "
+            "AND t.block_time < p.launched_at + interval '1 hour' GROUP BY t.token"):
+        out[tok]["tracked_buyers_first_hour"] = n
+    ms = [r[0] for r in q("SELECT DISTINCT token FROM token_market_snapshots WHERE chain_id = :c "
+                          "AND token = ANY(:a) AND source = 'montra'")]
+    rate = q("SELECT hype_usd::float FROM hype_usd_rates WHERE observed_at <= :s "
+             "ORDER BY observed_at DESC LIMIT 1", s=since).scalar()
+    for tok, m in q(
+            "SELECT DISTINCT ON (token) token, mcap_hype::float FROM token_market_snapshots "
+            "WHERE chain_id = :c AND token = ANY(:a) AND mcap_hype > 0 "
+            "AND (source = 'montra' OR NOT (token = ANY(:ms))) "
+            "AND captured_at BETWEEN :s - interval '30 minutes' AND :s ORDER BY token, captured_at DESC",
+            s=since, ms=ms):
+        if rate:
+            out[tok]["mc_window_start_usd"] = round(m * rate)
+    recs = {k[len("launchfund:"):]: v for k, v in q(
+        "SELECT key, value FROM service_state WHERE key = ANY(:k)", k=["launchfund:" + t for t in toks])}
+    funders = sorted({v.get("funder") for v in recs.values() if isinstance(v, dict) and v.get("funder")})
+    creators = sorted({v.get("creator") for v in recs.values() if isinstance(v, dict) and v.get("creator")})
+    fn = dict(q("SELECT value->>'funder', count(*) FROM service_state WHERE key LIKE 'launchfund:%' "
+                "AND value->>'kind' = 'transfer' AND coalesce((value->>'service')::boolean, false) = false "
+                "AND value->>'funder' = ANY(:f) GROUP BY 1", f=funders).all()) if funders else {}
+    cn = dict(q("SELECT value->>'creator', count(*) FROM service_state WHERE key LIKE 'launchfund:%' "
+                "AND value->>'creator' = ANY(:f) GROUP BY 1", f=creators).all()) if creators else {}
+    for tok, v in recs.items():
+        if not isinstance(v, dict):
+            continue
+        f, cr = v.get("funder"), v.get("creator")
+        alias = bool(f and cr and int(f, 16) - int(cr, 16) == ALIAS)
+        delay = ((v["launched_at"] - v["funded_at"]) / 60
+                 if v.get("launched_at") and v.get("funded_at") else None)
+        out[tok]["launch_funding"] = {
+            "kind": v.get("kind"), "funder": f, "creator": cr, "service_funder": bool(v.get("service")),
+            "self_bridged": alias, "funded_min_before_launch": round(delay) if delay is not None else None,
+            "funder_launches": 0 if (alias or v.get("service") or not f) else fn.get(f, 0),
+            "creator_launches": cn.get(cr, 0) if cr else 0}
+    return out
+
+
+def montra_facts(cfg: Any, rows: list[Row], budget_s: float = CARD_BUDGET_S) -> dict[str, dict[str, Any]]:
+    """Launch setup from Montra's token card (fees, fee recipient, anti-snipe, graduation,
+    links). Montra tokens only, within a time budget; a failure just leaves the facts out."""
+    out: dict[str, dict[str, Any]] = {}
+    try:
+        from agora_tracker.market import AgoraMarket
+        montra = AgoraMarket(cfg.market).montra
+    except Exception:  # noqa: BLE001
+        log.warning("card report: no Montra client", exc_info=True)
+        return out
+    if montra is None:
+        return out
+    t0 = time.monotonic()
+    for r in rows:
+        if (r.launchpad or "").lower() != "montra":
+            continue
+        if time.monotonic() - t0 > budget_s:
+            log.info("card report: Montra budget spent after %d cards", len(out))
+            break
+        try:
+            card = montra.card(r.token)
+        except Exception:  # noqa: BLE001
+            card = None
+        if not card:
+            continue
+        pool, meta = card.get("pool") or {}, card.get("metadata") or {}
+        pips = pool.get("totalFeePips") or card.get("totalFeePips")
+        out[r.token] = {
+            "fee_pct": float(pips) / 10_000 if pips else None,
+            "fee_recipient": str(card.get("recipientKind") or "").lower() or None,
+            "anti_snipe": bool(pool.get("earlyBuyFeeStartPips")),
+            "graduation": (card.get("graduation") or {}).get("stage"),
+            "holders": card.get("holders"),
+            "website": bool(str(meta.get("website") or "").strip()),
+            "x": bool(str(meta.get("twitter") or "").strip()),
+            "telegram": bool(str(meta.get("telegram") or "").strip()),
+            "description": str(card.get("description") or meta.get("description") or "")[:240]}
+        time.sleep(0.15)
+    return out
+
+
+def paper_state(c: sa.Connection, cfg: Any, since: datetime, until: datetime) -> dict[str, Any] | None:
+    """The simulated paper book: its rules, open positions and trades closed in the window."""
+    import dataclasses
+    book_cfg = getattr(cfg, "paper", None)
+    if book_cfg is None:
+        return None
+    raw = c.execute(sa.text("SELECT value FROM service_state WHERE key = :k"),
+                    {"k": f"paper:{book_cfg.book}"}).scalar()
+    try:
+        book = json.loads(raw["v"]) if isinstance(raw, dict) and "v" in raw else (raw or None)
+    except (TypeError, ValueError):
+        book = None
+    rules = {k: v for k, v in dataclasses.asdict(book_cfg).items()
+             if not isinstance(v, (dict, list))} if dataclasses.is_dataclass(book_cfg) else {}
+    if not isinstance(book, dict):
+        return {"enabled": getattr(book_cfg, "enabled", False), "rules": rules, "book": None}
+    s, u = since.timestamp(), until.timestamp()
+    keep = ("id", "token", "symbol", "rank", "tier", "opened_at", "entry_px", "last_px", "peak_px",
+            "cost", "cost_open", "realized", "tp_done", "mcap_usd", "warning")
+    return {"enabled": getattr(book_cfg, "enabled", False), "rules": rules,
+            "bankroll": book.get("bankroll"), "cash": book.get("cash"), "stats": book.get("stats"),
+            "open": [{k: p.get(k) for k in keep} for p in (book.get("open") or {}).values()],
+            # no leader wallet: the reports branch is public and the tracked list is not
+            "closed_in_window": [{k: v for k, v in x.items() if k not in ("leader", "label")}
+                                 for x in (book.get("closed") or [])
+                                 if isinstance(x, dict) and s <= float(x.get("closed_at") or 0) < u],
+            "opened_in_window": sum(1 for p in (book.get("open") or {}).values()
+                                    if s <= float(p.get("opened_at") or 0) < u)}
+
+
+def to_json(rows: list[Row], since: datetime, until: datetime, ext: dict[str, dict[str, Any]],
+            mf: dict[str, dict[str, Any]], paper: dict[str, Any] | None) -> str:
+    iso = lambda d: d.astimezone(UTC).isoformat() if d else None  # noqa: E731
+    toks, watch = [], []
+    for r in sorted(rows, key=lambda r: (r.now_usd is None, -(r.now_usd or 0))):
+        dd = (1 - r.now_usd / r.ath_usd) if (r.now_usd and r.ath_usd) else None
+        (toks if r.cards else watch).append({
+            "token": r.token, "symbol": r.symbol, "launchpad": r.launchpad,
+            "launched_at": iso(r.launched_at),
+            "new_in_window": bool(r.launched_at and r.launched_at >= since),
+            "first_card": {"at": iso(r.first_at), "type": r.first_label},
+            "cards": dict(r.cards), "mc_card_usd": r.mc_card_usd and round(r.mc_card_usd),
+            "ath_usd": r.ath_usd and round(r.ath_usd), "now_usd": r.now_usd and round(r.now_usd),
+            "now_snapshot_age_min": None if r.now_age_s is None else round(r.now_age_s / 60),
+            "drawdown_from_ath": None if dd is None else round(dd, 3),
+            "tracked_holding": r.holding, "tracked_ever": r.bought,
+            **ext.get(r.token, {}), "montra": mf.get(r.token)})
+    return json.dumps({"window": {"since": iso(since), "until": iso(until)}, "tokens": toks,
+                       "watch": watch, "paper": paper}, separators=(",", ":"), default=str)
+
+
 # ---------------------------------------------------------------- rendering
 def usd(v: float | None) -> str:
     if v is None:
@@ -226,6 +390,7 @@ def cards_cell(c: Counter) -> str:
 
 def render(rows: list[Row], since: datetime, until: datetime) -> str:
     hours = (until - since).total_seconds() / 3600
+    rows = [r for r in rows if r.cards]          # watch-only tokens live in the JSON only
     lt = lambda d: d.astimezone(LOCAL)  # noqa: E731
     end = f"{lt(until):%H:%M}" if lt(until).date() == lt(since).date() else f"{lt(until):%d %b %H:%M}"
     head = f"# Card recap · {lt(since):%d %b %Y %H:%M}–{end} (UTC+7)\n"
@@ -269,10 +434,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--hours", type=float, default=4.0)
     ap.add_argument("--until", default="boundary", help="boundary (default), now, or an ISO time")
     ap.add_argument("--config", default="/config/config.yaml")
+    ap.add_argument("--no-json", action="store_true", help="markdown only (no analyst sidecar)")
+    ap.add_argument("--watch", default="", help="comma-separated token addresses to report in the "
+                    "JSON even without cards (the analyst's open picks; at most 120)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(message)s")
     if not 0 < args.hours <= 72:
         ap.error("--hours must be in (0, 72]")
+    watch = tuple(dict.fromkeys(w.strip().lower() for w in args.watch.split(",") if w.strip()))
+    if len(watch) > WATCH_MAX or any(not re.fullmatch(r"0x[0-9a-f]{40}", w) for w in watch):
+        ap.error(f"--watch takes up to {WATCH_MAX} token addresses")
 
     from agora_tracker.config import load_config
     from agora_tracker.dburl import resolve_database_url
@@ -285,9 +456,16 @@ def main(argv: list[str] | None = None) -> int:
                                          "application_name": "card-report"})
     with eng.connect() as c:
         tracked = tracked_wallets(c, cfg.chain.chain_id, set(cfg.tracking.blocked_wallets))
-        rows = collect(c, cfg.chain.chain_id, since, until, tracked)
-    log.info("card report: %d tokens, %s to %s", len(rows), since.isoformat(), until.isoformat())
+        rows = collect(c, cfg.chain.chain_id, since, until, tracked, watch if not args.no_json else ())
+        if not args.no_json:
+            ext = extras(c, cfg.chain.chain_id, since, until, tracked, rows)
+            paper = paper_state(c, cfg, since, until)
+    log.info("card report: %d tokens (%d watch-only), %s to %s", sum(1 for r in rows if r.cards),
+             sum(1 for r in rows if not r.cards), since.isoformat(), until.isoformat())
     sys.stdout.write(render(rows, since, until))
+    if not args.no_json:
+        mf = montra_facts(cfg, sorted(rows, key=lambda r: not r.cards))   # card rows first
+        sys.stdout.write(JSON_MARK + "\n" + to_json(rows, since, until, ext, mf, paper) + "\n")
     return 0
 
 
