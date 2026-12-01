@@ -137,7 +137,7 @@ jobs:
           echo "published=1" >> "$GITHUB_OUTPUT"
 
       - name: Send the recap to the Consensus group
-        # A short phone-sized summary (top rows + link to the full report) through the Consensus
+        # A short phone-sized summary (top rows + buttons for the report and the index) through the Consensus
         # bot. A Telegram failure is reported but does not undo the published report.
         if: steps.publish.outputs.published == '1'
         continue-on-error: true
@@ -147,10 +147,10 @@ jobs:
         run: |
           [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ] || { echo "Consensus bot secrets not set; skipping"; exit 0; }
           umask 077
-          url="https://github.com/$GITHUB_REPOSITORY/blob/reports/reports/$STAMP.md"
-          python3 "$RUNNER_TEMP/card_report_tg.py" "$RUNNER_TEMP/report.md" "$url" > "$RUNNER_TEMP/msg.html"
-          jq -n --arg chat "$TG_CHAT" --rawfile text "$RUNNER_TEMP/msg.html" \
-            '{chat_id: $chat, text: $text, parse_mode: "HTML", disable_web_page_preview: true}' > "$RUNNER_TEMP/msg.json"
+          report="https://github.com/$GITHUB_REPOSITORY/blob/reports/reports/$STAMP.md"
+          index="https://github.com/$GITHUB_REPOSITORY/tree/reports"
+          python3 "$RUNNER_TEMP/card_report_tg.py" "$RUNNER_TEMP/report.md" "$report" "$index" \
+            | jq --arg chat "$TG_CHAT" '. + {chat_id: $chat}' > "$RUNNER_TEMP/msg.json"
           code=$(curl -sS -o "$RUNNER_TEMP/tg.json" -w '%{http_code}' -H 'content-type: application/json' \
             --data @"$RUNNER_TEMP/msg.json" "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" || echo 000)
           echo "telegram: HTTP $code $(jq -r '.description // "sent"' "$RUNNER_TEMP/tg.json" 2>/dev/null)"

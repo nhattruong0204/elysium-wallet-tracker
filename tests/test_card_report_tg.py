@@ -23,22 +23,26 @@ MD = ("# Card recap · 01 Dec 2026 11:00–15:00 (UTC+7)\n\n"
       "Times are UTC+7.\n<!-- window-end 2026-12-01/1500 -->\n")
 
 
-def test_message_has_summary_rows_and_link():
-    m = tg.message(MD, URL)
+def test_message_has_summary_rows_and_buttons():
+    p = tg.payload(MD, URL, "https://github.com/o/r/tree/reports")
+    m = p["text"]
     assert m.startswith("<b>🗂 Card recap · 01 Dec 2026 11:00–15:00 (UTC+7)</b>\n2 tokens got 4 cards")
     assert "<b>ALPHA&lt;x&gt;</b> · 3 h · new · now $120K (ATH $150K)" in m
     assert "first 12:10 BUY at $50.0K · holding 1 of 2 · buy/sell 2 / 1" in m
     assert "<b>BETA</b> · 5 d · now $48K (72 h old)" in m
-    assert m.endswith(f'<a href="{URL}">Full report on GitHub</a>')
+    assert p["parse_mode"] == "HTML" and "href" not in m
+    assert p["reply_markup"]["inline_keyboard"] == [[
+        {"text": "📄 Open this report", "url": URL},
+        {"text": "🗂 All reports", "url": "https://github.com/o/r/tree/reports"}]]
 
 
 def test_long_reports_are_capped():
     md = MD.replace(ROW.format(a="a1" * 20), "\n".join(ROW.format(a=f"{i:040x}") for i in range(40)))
-    m = tg.message(md, URL)
+    m = tg.message(md)
     assert "…and 29 more tokens." in m and len(m) <= 4096
-    assert tg.message(md, URL, top=40).count("ALPHA") <= 40 and len(tg.message(md, URL, top=40)) <= 4096
+    assert tg.message(md, top=40).count("ALPHA") <= 40 and len(tg.message(md, top=40)) <= 4096
 
 
 def test_empty_window():
-    m = tg.message("# Card recap · x\n\nNo card was sent in this window.\n<!-- window-end 2026-12-01/1500 -->\n", URL)
-    assert "No card was sent in this window." in m and "Full report" in m
+    m = tg.message("# Card recap · x\n\nNo card was sent in this window.\n<!-- window-end 2026-12-01/1500 -->\n")
+    assert "No card was sent in this window." in m

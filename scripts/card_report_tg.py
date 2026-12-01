@@ -1,14 +1,16 @@
 """Turn a card recap (scripts/card_report.py markdown) into one short Telegram HTML message.
 
-    python card_report_tg.py report.md https://github.com/.../reports/2026-12-01/1500.md > msg.html
+    python card_report_tg.py report.md <report url> <reports index url> > msg.json
 
-The full table is too wide for a phone, so the message carries the summary line, the top rows
-(the report is already sorted by market cap now) and a link to the full report on GitHub.
-Pure text in, text out: no network, no secrets.
+The full table is too wide for a phone, so the message carries the summary line and the top
+rows (the report is already sorted by market cap now), with two one-tap buttons: this report,
+and the reports index on GitHub. Prints the sendMessage body without chat_id (the workflow adds
+it). Pure text in, text out: no network, no secrets.
 """
 from __future__ import annotations
 
 import html
+import json
 import re
 import sys
 
@@ -33,7 +35,7 @@ def plain(cell: str) -> str:
     return cell.replace("`", "").replace("**", "")
 
 
-def message(md: str, url: str, top: int = TOP) -> str:
+def message(md: str, top: int = TOP) -> str:
     title, summary, rows = parse(md)
     out = [f"<b>🗂 {html.escape(title)}</b>", html.escape(plain(summary))]
     for r in rows[:top]:
@@ -47,18 +49,27 @@ def message(md: str, url: str, top: int = TOP) -> str:
                    f"{html.escape(hold)} · buy/sell {html.escape(cards)}")
     if len(rows) > top:
         out.append(f"\n…and {len(rows) - top} more tokens.")
-    tail = f'\n<a href="{html.escape(url, quote=True)}">Full report on GitHub</a>'
     body = "\n".join(out)
-    if len(body) + len(tail) > LIMIT:
-        body = body[:LIMIT - len(tail) - 2].rsplit("\n", 1)[0] + "\n…"
-    return body + tail
+    if len(body) > LIMIT:
+        body = body[:LIMIT - 2].rsplit("\n", 1)[0] + "\n…"
+    return body
+
+
+def payload(md: str, report_url: str, index_url: str, top: int = TOP) -> dict:
+    """sendMessage body (no chat_id): the summary and two URL buttons, one tap each."""
+    return {"text": message(md, top), "parse_mode": "HTML", "disable_web_page_preview": True,
+            "reply_markup": {"inline_keyboard": [[
+                {"text": "📄 Open this report", "url": report_url},
+                {"text": "🗂 All reports", "url": index_url}]]}}
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or not argv[2].startswith("https://github.com/"):
-        print("usage: card_report_tg.py report.md https://github.com/...", file=sys.stderr)
+    if len(argv) != 4 or not all(u.startswith("https://github.com/") for u in argv[2:]):
+        print("usage: card_report_tg.py report.md <report url> <index url> (https://github.com/...)",
+              file=sys.stderr)
         return 2
-    sys.stdout.write(message(open(argv[1], encoding="utf-8").read(), argv[2]))
+    md = open(argv[1], encoding="utf-8").read()
+    sys.stdout.write(json.dumps(payload(md, argv[2], argv[3]), ensure_ascii=False))
     return 0
 
 
