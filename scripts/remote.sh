@@ -698,6 +698,33 @@ PY
     consensus_state
     tracker_alive
     ;;
+  wallet-probe)
+    # Read-only: archive state per endpoint.
+    need_docker
+    rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
+    cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
+"""Read-only: which endpoints serve state at the new archive-check blocks."""
+from agora_tracker.config import load_config
+from agora_tracker.rpc import RpcClient
+
+cfg = load_config("/config/config.yaml")
+A = "0x0af518dad4da0339aad6870419b0d1126d16cd69"
+head = int(RpcClient(cfg.chain.rpc_urls[:1], 10.0, 1, 10).call("eth_blockNumber", []), 16)
+blocks = sorted({1_000_000, head // 2, head - int(7.8 * 86400), head - int(7.8 * 86400 * 7)})
+for u in cfg.chain.rpc_urls:
+    one = RpcClient([u], 10.0, 0, 10)
+    res = []
+    for b in blocks:
+        try:
+            one.call("eth_getBalance", [A, hex(b)])
+            res.append(f"{b}:ok")
+        except Exception as e:  # noqa: BLE001
+            res.append(f"{b}:ERR {str(e)[:50]}")
+    print("ARCH|", u, " | ".join(res), flush=True)
+PY_THESIS
+    timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
+    rm -rf /tmp/elysium-probe
+    ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
     ;;

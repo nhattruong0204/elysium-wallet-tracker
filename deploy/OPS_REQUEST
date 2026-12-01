@@ -1,2 +1,2 @@
-action=logs
-# serial tracer errors 2026-12-01T02:43Z
+action=wallet-probe
+# archive check per endpoint (read-only) 2026-12-01T02:44Z
