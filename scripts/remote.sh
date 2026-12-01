@@ -698,29 +698,6 @@ PY
     consensus_state
     tracker_alive
     ;;
-  wallet-probe)
-    # Read-only: serial tracer progress.
-    need_docker
-    rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
-    cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-"""Read-only: serial tracer progress since the #161 deploy."""
-import sqlalchemy as sa
-
-from agora_tracker.config import load_config
-from agora_tracker.dburl import resolve_database_url
-
-cfg = load_config("/config/config.yaml")
-eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
-with eng.connect() as c:
-    for r in c.execute(sa.text("SELECT value->>'kind', coalesce(value->>'why',''), count(*), min(updated_at), max(updated_at) FROM service_state WHERE key LIKE 'launchfund:%' AND updated_at > now() - interval '40 minutes' GROUP BY 1,2 ORDER BY 3 DESC")):
-        print("RECENT|", *r, flush=True)
-    for r in c.execute(sa.text("SELECT value->>'kind', count(*) FROM service_state WHERE key LIKE 'launchfund:%' GROUP BY 1 ORDER BY 2 DESC")):
-        print("ALL|", *r, flush=True)
-    print("TODO|", c.execute(sa.text("SELECT count(*) FROM token_profiles p WHERE chain_id=:c AND launchpad='montra' AND launched_at >= now() - interval '14 days' AND NOT EXISTS (SELECT 1 FROM service_state s WHERE s.key='launchfund:'||p.address AND s.value->>'kind' <> 'failed')"), {"c": cfg.chain.chain_id}).scalar(), flush=True)
-PY_THESIS
-    timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
-    rm -rf /tmp/elysium-probe
-    ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
     ;;
