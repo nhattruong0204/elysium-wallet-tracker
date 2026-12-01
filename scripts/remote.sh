@@ -847,16 +847,20 @@ def collect(c: sa.Connection, chain_id: int, since: datetime, until: datetime,
             rt = rate_at(r.first_at) if r.first_at else rate_now
             if rt:
                 r.mc_card_usd = mc * rt
-    # robust all-time high: the 3rd-highest snapshot, valued at the HYPE rate of its time
+    # robust all-time high: the best level held for three snapshots in a row (about 30 min),
+    # valued at the HYPE rate of its time. One or two bad prints cannot make it.
     for tok, m, at in q(
-            "SELECT token, mcap_hype::float, captured_at FROM ("
-            " SELECT token, mcap_hype, captured_at, row_number() OVER (PARTITION BY token "
-            "  ORDER BY mcap_hype DESC) rn FROM token_market_snapshots "
-            " WHERE chain_id = :c AND token = ANY(:a) AND mcap_hype > 0) x WHERE rn <= 3 "
-            "ORDER BY token, rn"):
+            "SELECT DISTINCT ON (token) token, held, captured_at FROM ("
+            " SELECT token, captured_at, least(mcap_hype, lag(mcap_hype) OVER w, lead(mcap_hype) OVER w)::float held"
+            " FROM token_market_snapshots WHERE chain_id = :c AND token = ANY(:a) AND mcap_hype > 0"
+            " WINDOW w AS (PARTITION BY token ORDER BY captured_at)) x "
+            "WHERE held IS NOT NULL ORDER BY token, held DESC"):
         rt = rate_at(at)
         if rt:
-            rows[tok].ath_usd = m * rt          # rows arrive rn 1..3: the last one wins
+            rows[tok].ath_usd = m * rt
+    for r in rows.values():                 # the high is at least where it trades now
+        if r.now_usd is not None and (r.ath_usd is None or r.ath_usd < r.now_usd):
+            r.ath_usd = r.now_usd
     # market cap at the first card when it was not a fill (sells carry one too; clusters do not)
     for r in rows.values():
         if r.mc_card_usd is None and r.first_at is not None:
@@ -868,14 +872,19 @@ def collect(c: sa.Connection, chain_id: int, since: datetime, until: datetime,
             rt = rate_at(r.first_at)
             if s and rt:
                 r.mc_card_usd = s[0] * rt
-    # tracked wallets: still holding / ever bought
+    # tracked wallets: still holding, out of those that ever bought or held it
     tl = sorted(tracked)
-    for tok, n in q("SELECT token, count(*) FROM wallet_positions WHERE chain_id = :c "
-                    "AND token = ANY(:a) AND qty > 0 AND wallet = ANY(:w) GROUP BY token", w=tl):
-        rows[tok].holding = n
-    for tok, n in q("SELECT token, count(DISTINCT wallet) FROM trades WHERE chain_id = :c "
-                    "AND token = ANY(:a) AND kind = 'BUY' AND wallet = ANY(:w) GROUP BY token", w=tl):
-        rows[tok].bought = n
+    held: dict[str, set[str]] = {}
+    seen: dict[str, set[str]] = {}
+    for tok, w in q("SELECT token, wallet FROM wallet_positions WHERE chain_id = :c "
+                    "AND token = ANY(:a) AND qty > 0 AND wallet = ANY(:w)", w=tl):
+        held.setdefault(tok, set()).add(w)
+    for tok, w in q("SELECT DISTINCT token, wallet FROM trades WHERE chain_id = :c "
+                    "AND token = ANY(:a) AND kind = 'BUY' AND wallet = ANY(:w)", w=tl):
+        seen.setdefault(tok, set()).add(w)
+    for tok, r in rows.items():
+        r.holding = len(held.get(tok, ()))
+        r.bought = len(held.get(tok, set()) | seen.get(tok, set()))
     return list(rows.values())
 
 
@@ -919,11 +928,11 @@ def render(rows: list[Row], since: datetime, until: datetime) -> str:
     hours = (until - since).total_seconds() / 3600
     lt = lambda d: d.astimezone(LOCAL)  # noqa: E731
     end = f"{lt(until):%H:%M}" if lt(until).date() == lt(since).date() else f"{lt(until):%d %b %H:%M}"
-    head = f"# Card recap · {lt(since):%d %b %Y %H:%M}–{end} (UTC+7)\n\n"
+    head = f"# Card recap · {lt(since):%d %b %Y %H:%M}–{end} (UTC+7)\n"
     # Hidden on GitHub; the workflow names the file after the window's end.
     marker = f"<!-- window-end {lt(until):%Y-%m-%d/%H%M} -->\n"
     if not rows:
-        return head + "No card was sent in this window.\n" + marker
+        return head + "\nNo card was sent in this window.\n" + marker
     total = Counter()
     for r in rows:
         total.update(r.cards)
@@ -947,10 +956,10 @@ def render(rows: list[Row], since: datetime, until: datetime) -> str:
                    f"{usd(r.mc_card_usd)} | {usd(r.ath_usd)} | {now} | {hold} | {cards_cell(r.cards)} |")
     out.append("")
     out.append("Times are UTC+7. **Market cap at the card** comes from the card's own fill (else the "
-               "nearest snapshot within 20 min). **ATH** is the third-highest market-cap snapshot we "
-               "recorded (one bad print cannot make it). **Now** is the latest snapshot at the end of the "
+               "nearest snapshot within 20 min). **ATH** is the highest market cap that held for three "
+               "snapshots in a row (about 30 min; bad prints cannot make it), and never below now. **Now** is the latest snapshot at the end of the "
                "window. **Wallets still holding** counts tracked wallets with a balance, out of the tracked "
-               "wallets that ever bought the token. **Cards** counts BUY / SELL cards in the window; "
+               "wallets that ever bought or held the token. **Cards** counts BUY / SELL cards in the window; "
                "other card types are in brackets.")
     return "\n".join(out) + "\n" + marker
 
