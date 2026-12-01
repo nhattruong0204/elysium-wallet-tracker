@@ -1,2 +1,2 @@
-action=wallet-probe
-# reply-thread sizing (read-only) 2026-12-01T14:44Z
+action=tracker
+# #167 reply threads: later cards reply to the token's first detail card, 2026-12-01T15:16Z
