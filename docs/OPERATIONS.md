@@ -597,6 +597,7 @@ How it runs:
 - It needs the same `VPS_*` secrets as `deploy`.
 - Actions → card-report → Run workflow takes `hours` and `until` (`boundary`, `now` or an ISO time).
 - For tokens on MONTRA-quoted pools, the report uses only Montra's snapshots, because Agora's snapshots of those pools carry the market cap in MONTRA units.
+- After each published report, the Consensus bot posts a phone-sized summary in its group: the summary line and the top 12 tokens by market cap now, with two one-tap buttons, "Open this report" and "All reports" (the `reports` branch). It uses the `CONSENSUS_TG_BOT_TOKEN` and `CONSENSUS_TG_CHAT_ID` secrets. A Telegram failure is logged with HTTP status only and does not undo the report.
 
 ## Consensus thresholds without a browser: `consensus-settings` (2026-12-01)
 
