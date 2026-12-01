@@ -24,7 +24,7 @@ Study baseline, in-sample:
 
 | Id | Hypothesis | Metric | Decision bar | n | Status | Updated | Evidence |
 |---|---|---|---|---|---|---|---|
-| H1 | Green beats amber out of sample | 72 h share at 2×, share dead | ≥30 per arm, 95% intervals apart | 0 | testing | 2026-12-01 | – |
+| H1 | Green beats amber out of sample | 72 h share at 2×, share dead | ≥30 per arm, 95% intervals apart | 0 | testing | 2026-12-02 | No JSON-classified window yet; md lines are all amber |
 | H2 | Farm-pattern launches die | 72 h share dead ≥ 80% | ≥30 scored | 0 | testing | 2026-12-01 | – |
 | H3 | 3+ first-hour tracked buyers beats the paper book's leader-copy entries | focus/green 72 h return vs paper closed trades | ≥30 per arm | 0 | testing | 2026-12-01 | – |
 | H4 | Entering at the window's end gives up most of the edge measured at the card | mc_ref vs mc_card on green; 72 h returns | ≥30 green | 0 | testing | 2026-12-01 | – |
@@ -40,3 +40,4 @@ None yet.
 ## Change log
 
 - 2026-12-01: log started with R1 and H1–H8.
+- 2026-12-02 00:00 (UTC+7): `analysis/tools/score.py` written (first run): R1 classification, picks.jsonl lines (idempotent per window), checkpoint scoring, scorecard with Wilson 95% intervals, watch.txt. Markdown-only recaps classify as amber "facts missing" and their lines carry `"source": "md"`; exclude them when testing hypotheses on R1 facts. Windows 2026-12-01/1500 and /1900 logged (no JSON sidecar existed for either); the /2300 recap was missing.
