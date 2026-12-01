@@ -703,20 +703,59 @@ PY
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-"""One write, owner-asked ("finish the backfill"): drop the serial tracer's own RpcError
-failure rows so it traces those tokens again. Touches only launchfund:* rows with
-kind=failed and why=RpcError; nothing else."""
+"""Read-only: serial tracer progress and the clusters found (last 14 days of Montra launches)."""
 import sqlalchemy as sa
 
+from agora_tracker.config import load_config
 from agora_tracker.dburl import resolve_database_url
 
-eng = sa.create_engine(resolve_database_url())
-with eng.begin() as c:
-    n = c.execute(sa.text("DELETE FROM service_state WHERE key LIKE 'launchfund:%' "
-                          "AND value->>'kind' = 'failed' AND value->>'why' = 'RpcError'")).rowcount
-print("DELETED|", n, flush=True)
+cfg = load_config("/config/config.yaml")
+eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
+C = cfg.chain.chain_id
+
+
+def out(tag, *a):
+    print(f"{tag}|" + " ".join(str(x) for x in a), flush=True)
+
+
 with eng.connect() as c:
-    print("LEFT|", c.execute(sa.text("SELECT value->>'kind', count(*) FROM service_state WHERE key LIKE 'launchfund:%' GROUP BY 1")).all(), flush=True)
+    q = lambda s, **k: c.execute(sa.text(s), {"c": C, **k})  # noqa: E731
+    win = "p.chain_id=:c AND p.launchpad='montra' AND p.launched_at >= now() - interval '14 days'"
+    out("LAUNCHES", q(f"SELECT count(*) FROM token_profiles p WHERE {win}").scalar())
+    for r in q(f"SELECT coalesce(s.value->>'kind','untraced') k, coalesce(s.value->>'why','') w, count(*) FROM token_profiles p LEFT JOIN service_state s ON s.key='launchfund:'||p.address WHERE {win} GROUP BY 1,2 ORDER BY 3 DESC"):
+        out("STATE", *r)
+    for r in q("SELECT value->>'kind', count(*) FROM service_state WHERE key LIKE 'launchfund:%' AND updated_at > now() - interval '15 minutes' GROUP BY 1"):
+        out("LAST15M", *r)
+    out("EXHAUSTED", q("SELECT count(*) FROM service_state WHERE key LIKE 'launchfund:%' AND value->>'kind'='failed' AND coalesce((value->>'attempts')::int,1) >= 5").scalar())
+    rate = q("SELECT hype_usd::float FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1").scalar() or 0
+    rows = q("""
+      WITH r AS (SELECT value->>'token' tok, value->>'funder' f, value->>'creator' cr,
+                        (value->>'launched_at')::float at, (value->>'amount')::float amt
+                 FROM service_state WHERE key LIKE 'launchfund:%' AND value->>'kind'='transfer'
+                 AND value->>'service' IS NULL),
+      g AS (SELECT f, count(*) n, count(DISTINCT cr) creators, min(at) a0, max(at) a1,
+                   mode() WITHIN GROUP (ORDER BY round(amt::numeric,2)) amt_mode, array_agg(tok) toks
+            FROM r GROUP BY f HAVING count(*) >= 3)
+      SELECT g.f, g.n, g.creators, to_timestamp(g.a0) a0, to_timestamp(g.a1) a1, g.amt_mode,
+        (SELECT count(*) FROM unnest(g.toks) t(x) JOIN LATERAL (SELECT mcap_hype FROM token_market_snapshots s
+           WHERE s.chain_id=:c AND s.token=t.x ORDER BY captured_at DESC LIMIT 1) m ON true) known,
+        (SELECT count(*) FROM unnest(g.toks) t(x) JOIN LATERAL (SELECT mcap_hype FROM token_market_snapshots s
+           WHERE s.chain_id=:c AND s.token=t.x ORDER BY captured_at DESC LIMIT 1) m ON true WHERE m.mcap_hype*:rate < 5000) dead,
+        (SELECT string_agg(coalesce(p.symbol,'?'), ',' ORDER BY p.launched_at) FROM unnest(g.toks) t(x)
+           JOIN token_profiles p ON p.chain_id=:c AND p.address=t.x) syms
+      FROM g ORDER BY n DESC""", rate=rate).mappings().all()
+    out("FUNDER_CLUSTERS", len(rows), "launches", sum(r["n"] for r in rows))
+    for r in rows:
+        out("FC", r["f"], f"n={r['n']}", f"creators={r['creators']}", f"{r['a0']:%m-%d}..{r['a1']:%m-%d}",
+            f"amt={r['amt_mode']}", f"dead={r['dead']}/{r['known']}", (r["syms"] or "")[:260])
+    cr = q("""SELECT value->>'creator' cr, count(*) n, string_agg(coalesce(p.symbol,'?'), ',') syms
+              FROM service_state s LEFT JOIN token_profiles p ON p.chain_id=:c AND p.address = s.value->>'token'
+              WHERE key LIKE 'launchfund:%' AND value ? 'creator' GROUP BY 1 HAVING count(*) >= 3 ORDER BY 2 DESC""").mappings().all()
+    out("CREATOR_CLUSTERS", len(cr), "launches", sum(r["n"] for r in cr))
+    for r in cr:
+        out("CC", r["cr"], f"n={r['n']}", (r["syms"] or "")[:200])
+    for f, n in q("SELECT value->>'funder', count(*) FROM service_state WHERE key LIKE 'launchfund:%' AND value->>'service' IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 5"):
+        out("SERVICE", f, n)
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
