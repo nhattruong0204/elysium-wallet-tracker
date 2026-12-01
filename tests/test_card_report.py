@@ -131,3 +131,59 @@ def test_montra_snapshots_win_over_agora_units(store):
     with store.engine.connect() as c:
         a = next(r for r in cr.collect(c, CHAIN, SINCE, UNTIL, {W1, W2}) if r.token == A)
     assert round(a.now_usd) == 950 * 60 and round(a.ath_usd) == 950 * 60   # held level, never below now
+
+
+def test_analyst_sidecar(store):
+    """extras/paper_state/to_json: the JSON the 4-hourly analyst reads after the markdown."""
+    from types import SimpleNamespace
+    seed(store)
+    creator = "0x" + "cc" * 20
+    funder = hex(int(creator, 16) + cr.ALIAS)
+    with store.tx() as c:
+        c.execute(sa.insert(t.service_state), [
+            dict(key="launchfund:" + A, value={"token": A, "kind": "transfer", "funder": funder,
+                                               "creator": creator, "funded_at": 1000, "launched_at": 1600}),
+            dict(key="paper:life-1", value={"v": json.dumps({
+                "bankroll": 100, "cash": 80, "stats": {"trades": 1, "wins": 1, "losses": 0},
+                "open": {A: {"id": 2, "token": A, "symbol": "ALPHA", "opened_at": (UNTIL - timedelta(hours=1)).timestamp(),
+                             "entry_px": 1.0, "cost": 10, "leader": W1}},
+                "closed": [{"id": 1, "token": B, "closed_at": (UNTIL - timedelta(hours=2)).timestamp(), "pnl": 3.0,
+                            "leader": W2, "reason": "take_profit"},
+                           {"id": 0, "token": B, "closed_at": (SINCE - timedelta(hours=2)).timestamp(), "pnl": -1.0}]})})])
+    cfg = SimpleNamespace(paper=SimpleNamespace(book="life-1", enabled=True))
+    with store.engine.connect() as c:
+        rows = cr.collect(c, CHAIN, SINCE, UNTIL, {W1, W2})
+        ext = cr.extras(c, CHAIN, SINCE, UNTIL, {W1, W2}, rows)
+        paper = cr.paper_state(c, cfg, SINCE, UNTIL)
+    lf = ext[A]["launch_funding"]
+    assert lf["self_bridged"] is True and lf["funder_launches"] == 0 and lf["funded_min_before_launch"] == 10
+    assert paper["opened_in_window"] == 1 and [x["id"] for x in paper["closed_in_window"]] == [1]
+    assert "leader" not in paper["open"][0] and "leader" not in paper["closed_in_window"][0]
+    assert W1 not in json.dumps(paper) and W2 not in json.dumps(paper)
+    doc = json.loads(cr.to_json(rows, SINCE, UNTIL, ext, {A: {"fee_pct": 2.0}}, paper))
+    a = next(x for x in doc["tokens"] if x["token"] == A)
+    assert a["new_in_window"] and a["cards"] == {"BUY": 2, "SELL": 1} and a["montra"] == {"fee_pct": 2.0}
+    assert a["drawdown_from_ath"] == round(1 - 120_000 / 150_000, 3) and a["tracked_ever"] == 2
+    assert doc["window"]["until"] == "2026-12-01T08:00:00+00:00" and doc["tokens"][0]["token"] == A
+
+
+def test_watch_tokens_reach_the_json_only(store):
+    """--watch: the analyst's open picks are priced in the JSON even without cards, never in the table."""
+    seed(store)
+    with store.engine.connect() as c:
+        rows = cr.collect(c, CHAIN, SINCE, UNTIL, {W1, W2}, watch=(A, C))
+    by = {r.token: r for r in rows}
+    assert set(by) == {A, B, C} and not by[C].cards and by[A].cards   # A has cards: stays a card row
+    md = cr.render(rows, SINCE, UNTIL)
+    assert "**2 tokens** got **4 cards**" in md and C[:8] not in md
+    doc = json.loads(cr.to_json(rows, SINCE, UNTIL, {}, {}, None))
+    assert [x["token"] for x in doc["watch"]] == [C] and C not in {x["token"] for x in doc["tokens"]}
+    w = doc["watch"][0]
+    assert w["cards"] == {} and w["first_card"]["at"] is None
+
+
+def test_watch_argument_is_validated(monkeypatch):
+    import pytest
+    monkeypatch.setattr(sys, "argv", ["card_report.py", "--watch", "0x12;drop"])
+    with pytest.raises(SystemExit):
+        cr.main()
