@@ -1,2 +1,2 @@
-action=tracker
-# #167 reply threads: later cards reply to the token's first detail card, 2026-12-01T15:16Z
+action=wallet-probe
+# reply-thread check after #167 deploy (read-only) 2026-12-01T15:18Z

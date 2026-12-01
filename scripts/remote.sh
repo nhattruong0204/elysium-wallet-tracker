@@ -8,8 +8,6 @@ set -euo pipefail
 ACTION="${1:?action}"
 DIR="${2:?deploy dir}"
 INSTALL_DOCKER="${3:-false}"
-CS_TRADERS="${4:-}"   # consensus-settings only
-CS_WINDOW="${5:-}"
 export COMPOSE_PROJECT_NAME=elysium
 
 if [ "$ACTION" = preflight ]; then
@@ -454,35 +452,6 @@ case "$ACTION" in
     consensus_state
     tracker_alive
     ;;
-  consensus-settings)
-    # Owner-requested change of the saved Consensus thresholds without a browser (the owner page
-    # on onchainflow.app needs one). The same validated, versioned save the site uses: role
-    # consensus_rw, pending deliveries cancelled, a settings_audit row written. Only traders and
-    # window change; every other saved value is kept. Prints no credential.
-    need_docker
-    [ -n "$CS_TRADERS$CS_WINDOW" ] || { echo "consensus-settings needs traders= and/or window=" >&2; exit 1; }
-    log "before"; consensus_state
-    docker exec -i -e CS_TRADERS="$CS_TRADERS" -e CS_WINDOW="$CS_WINDOW" elysium-consensus-alerts python - <<'PY'
-import os
-
-import sqlalchemy as sa
-
-from agora_tracker.consensus_delivery import ConsensusSettingsStore, make_settings_engine
-
-url = sa.engine.make_url(os.environ["CONSENSUS_PUBLIC_DATABASE_URL"]).set(
-    username="consensus_rw", password=os.environ["CONSENSUS_DB_PASSWORD"]).render_as_string(hide_password=False)
-store = ConsensusSettingsStore(make_settings_engine(url))
-cur = store.read()
-new = {k: cur[k] for k in ("version", "enabled", "traders", "window", "min_net", "range", "launchpad", "independent")}
-if os.environ.get("CS_TRADERS"):
-    new["traders"] = int(os.environ["CS_TRADERS"])
-if os.environ.get("CS_WINDOW"):
-    new["window"] = int(os.environ["CS_WINDOW"])
-saved = store.save(new)
-print(f"  saved: version {saved['version']}, traders={saved['traders']}, window={saved['window']}m")
-PY
-    log "after"; consensus_state
-    ;;
   consensus-status)
     need_docker
     consensus_state
@@ -728,6 +697,44 @@ PY
     docker exec elysium-consensus-alerts python -c "import sys; from agora_tracker.consensus_delivery import healthy; print('  heartbeat healthy:', healthy())" 2>&1 || true
     consensus_state
     tracker_alive
+    ;;
+  wallet-probe)
+    # Read-only probe.
+    need_docker
+    rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
+    cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
+import traceback
+import sqlalchemy as sa
+from agora_tracker.dburl import resolve_database_url
+from agora_tracker.cards import wants_thesis
+try:
+    eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
+    with eng.connect() as c:
+        since = c.execute(sa.text("SELECT now() - interval '15 minutes'")).scalar()
+        anchors = c.execute(sa.text(
+            "SELECT key, value, updated_at FROM service_state WHERE key LIKE 'tganchor:%' ORDER BY updated_at")).all()
+        rows = c.execute(sa.text(
+            "SELECT id, payload, status, last_error, sent_at FROM notification_outbox "
+            "WHERE created_at > :s ORDER BY id"), {"s": since}).all()
+    print(f"VER_ANCHORS|n={len(anchors)} newest={anchors[-1][2].isoformat() if anchors else None}")
+    for k, v, at in anchors[-5:]:
+        tok = k.split(':')[-1]
+        print(f"VER_ANCHOR|{tok[:6]}…{tok[-4:]} msg={v.get('message_id')} outbox={v.get('outbox_id')} at={at:%H:%M:%S}")
+    akeys = {k.split(':')[-1]: v.get('outbox_id') for k, v, _ in anchors}
+    st = {}
+    for i, p, s, err, sent in rows:
+        st[s] = st.get(s, 0) + 1
+    print("VER_OUTBOX|last15m " + " ".join(f"{k}={v}" for k, v in st.items()))
+    for i, p, s, err, sent in rows[-12:]:
+        p = p or {}
+        tok = str(p.get("token") or "").lower()
+        role = "anchor" if akeys.get(tok) == i else ("reply" if tok in akeys and akeys[tok] < i else "standalone")
+        print(f"VER_ROW|{i} {p.get('type')}:{p.get('kind')} {tok[:6]}… {s} {role} detail={wants_thesis(p)} err={(err or '')[:60]}")
+except Exception:
+    print("VER_ERR|" + traceback.format_exc().replace("\n", " ")[-600:])
+PY_THESIS
+    timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
+    rm -rf /tmp/elysium-probe
     ;;
   ui-smoke)
     docker compose run --rm --no-deps ui --ui-smoke
