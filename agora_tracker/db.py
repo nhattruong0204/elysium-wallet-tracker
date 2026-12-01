@@ -187,7 +187,7 @@ class Store:
                     "SELECT p.address FROM token_profiles p JOIN service_state s "
                     "ON s.key = 'launchfund:' || p.address WHERE p.chain_id = :c "
                     "AND p.launchpad = 'montra' AND p.launched_at >= :since "
-                    "AND s.value->>'kind' = 'failed' AND s.value->>'why' <> 'no Montra card' "
+                    "AND s.value->>'kind' = 'failed' "
                     "AND coalesce((s.value->>'attempts')::int, 1) < :m AND s.updated_at < :before "
                     "ORDER BY p.launched_at DESC LIMIT :n"),
                     {"c": self.chain_id, "since": utc(int(since_ts)), "m": max_attempts,

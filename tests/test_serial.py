@@ -218,3 +218,34 @@ def test_failed_traces_are_retried_later_and_given_up_after_max_attempts(store):
     no_card = SerialTracer(store, {}.get, Down(), call_pause_s=0, sleep=lambda s: None)
     no_card.trace(a(600))
     assert store.launch_funding(a(600))["why"] == "no Montra card"
+
+
+def test_only_endpoints_that_serve_old_state_are_used():
+    class One:
+        def __init__(self, urls):
+            self.u = urls[0]
+
+        def call(self, m, p):
+            if "pruned" in self.u:
+                raise RuntimeError("missing trie node")
+            if "down" in self.u:
+                raise RuntimeError("HTTP 502")
+            return "0x0"
+    assert serial.archive_urls(["https://archive", "https://pruned", "https://down"], One) == [
+        "https://archive"]
+    assert serial.archive_urls(["https://pruned"], One) == []
+
+
+def test_the_tracer_waits_when_no_endpoint_has_old_state(store):
+    import threading
+    picks = []
+    stop = threading.Event()
+
+    def pick():
+        picks.append(1)
+        stop.set()          # end the loop after the first check
+        return None
+    st = SerialTracer(store, {}.get, Chain(), archive=pick)
+    st.want(a(700))
+    st.run(stop)
+    assert picks == [1] and a(700) in st._wanted     # nothing traced without archive state
