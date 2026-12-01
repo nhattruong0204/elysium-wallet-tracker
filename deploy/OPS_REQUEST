@@ -1,2 +1,2 @@
-action=consensus-status
-# nonce 1796119958 read-only: current Consensus settings before the 3-in-60-min change
+action=wallet-probe
+# card report dry run (read-only) 2026-12-01T10:16Z
