@@ -1,2 +1,2 @@
-action=wallet-probe
-# hot27 per-launch dump 14d (read-only) 2026-12-01T06:09Z
+action=consensus-status
+# nonce 1796119958 read-only: current Consensus settings before the 3-in-60-min change
