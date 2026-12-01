@@ -574,6 +574,20 @@ Every trade card shows how the wallet has done lately, so a reader can decide in
 - `ALERTS_PERF_BADGES=off` (tracker env) removes it. `alerts.perf_*` in `config.yaml` tunes the window, minimums, snipe seconds and refresh time.
 - The log line `trader ranking: N ranked wallet(s) …` appears whenever the count changes.
 
+## Reply threads: later cards answer the token's first card (2026-12-01)
+
+The full 🧠 thesis, the serial-launcher warning and the due-diligence block appear in full only on a token's first buy card; later cards carry the one-line form. Since 2026-12-01, every later card about a token is sent as a Telegram reply to that first card, so the details are one tap away.
+
+- **Anchor.** The first delivered buy, cluster or new-pool card for a token (`cards.wants_thesis`) becomes the token's anchor. Sells, transfers, splits and paper cards never become anchors.
+- **Before an anchor exists.** Cards about the token go out as before, for example the sell of a position opened before the feature.
+- **Replies.** Every later card about the token is sent with `reply_parameters` pointing at the anchor: buys, sells, clusters and paper cards. `allow_sending_without_reply` is set, so a deleted anchor never blocks a card.
+- **Storage.** The anchor's Telegram message id is kept in `service_state` as `tganchor:<chat>:<token>`, written in the same transaction that marks the card sent. Threads survive restarts and deploys.
+- **Lifetime.** A thread lasts `telegram.reply_thread_days` days from its anchor (default 7). After that, the next buy card starts a new thread with a fresh thesis. Expired anchors are pruned hourly. `0` turns threading off.
+- **Failures.** A failed anchor lookup or save only loses the threading: the card is still sent.
+- **Old alerts.** They are not touched.
+
+Sizing, from the 24 h before the change: 1,083 cards for 205 tokens. Under these rules 171 would have been anchors and 676 replies; 233 went out before any buy card in the window, mostly sells of older positions.
+
 ## Card recap every 4 hours (2026-12-01)
 
 `.github/workflows/card-report.yml` runs at 00:07, 04:07 … UTC (07:07, 11:07 … Bangkok). It writes one markdown table per 4-hour window to the **`reports` branch**:

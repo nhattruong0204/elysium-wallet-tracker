@@ -144,6 +144,11 @@ class TelegramConfig:
     min_interval_s: float = 1.1         # Telegram limit is ~1 msg/s per chat
     timeout_s: float = 15.0
     max_attempts: int = 12              # then the alert is dead-lettered (kept in the DB)
+    # Reply threads: the first card about a token that carries its details (a buy, cluster or
+    # new-pool card: thesis, serial-launcher warning, due diligence) becomes the token's anchor,
+    # and every later card about that token is sent as a reply to it, for this many days from
+    # the anchor. 0 turns threading off.
+    reply_thread_days: float = 7.0
 
 
 @dataclass
@@ -556,6 +561,7 @@ def load_config(path: str | Path) -> Config:
         min_interval_s=tg_raw.get("min_interval_s", 1.1),
         timeout_s=tg_raw.get("timeout_s", 15.0),
         max_attempts=tg_raw.get("max_attempts", 12),
+        reply_thread_days=max(0.0, float(tg_raw.get("reply_thread_days", 7.0))),
     )
 
     # PostgreSQL comes from DATABASE_URL. db_path only names a legacy SQLite file to import.

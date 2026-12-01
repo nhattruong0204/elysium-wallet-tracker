@@ -231,6 +231,40 @@ class Store:
                 index_elements=["key"], set_={"value": stmt.excluded.value,
                                               "updated_at": sa.func.now()}))
 
+    # --- reply threads (notify.py): tganchor:<chat>:<token> rows in service_state ------
+    @staticmethod
+    def _anchor_key(chat: str, token: str) -> str:
+        return f"tganchor:{chat}:{token.lower()}"
+
+    def alert_anchor(self, c: Connection, chat: str, token: str, max_age_s: float) -> int | None:
+        """Telegram message id of the token's anchor card in `chat`, if set within max_age_s."""
+        s = t.service_state
+        v = c.execute(sa.select(s.c.value).where(
+            s.c.key == self._anchor_key(chat, token),
+            s.c.updated_at > sa.func.now() - sa.func.make_interval(0, 0, 0, 0, 0, 0, max_age_s))).scalar()
+        try:
+            return int(v["message_id"]) if isinstance(v, dict) else None
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def save_alert_anchor(self, c: Connection, chat: str, token: str, message_id: int,
+                          outbox_id: int) -> None:
+        """Make this sent card the token's anchor (replaces an expired one)."""
+        stmt = pg_insert(t.service_state).values(
+            key=self._anchor_key(chat, token), value={"message_id": int(message_id),
+                                                      "outbox_id": int(outbox_id)})
+        c.execute(stmt.on_conflict_do_update(
+            index_elements=["key"], set_={"value": stmt.excluded.value, "updated_at": sa.func.now()}))
+
+    def prune_alert_anchors(self, max_age_s: float) -> int:
+        """Drop anchors older than max_age_s. Returns the count."""
+        s = t.service_state
+        with self.engine.begin() as c:
+            return c.execute(sa.delete(s).where(
+                s.c.key.like("tganchor:%"),
+                s.c.updated_at < sa.func.now() - sa.func.make_interval(0, 0, 0, 0, 0, 0, max_age_s))
+            ).rowcount or 0
+
     # --- checkpoint -------------------------------------------------------------------
     def get_cursor(self, name: str = INDEXER_CHECKPOINT) -> int | None:
         with self.engine.connect() as c:
