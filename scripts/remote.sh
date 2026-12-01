@@ -703,350 +703,271 @@ PY
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-"""Read-only: launch transaction facts, project sites and two-hop funding for the 27 GMGN
-hot-search tokens of 2026-12-01. DB in read-only transactions; RPC reads (the archive endpoint
-for funding traces); HTTPS GETs through safehttp to project sites and the GitHub API.
-No keys, no signing, no writes, nothing sent."""
-import hashlib
-import re
+"""Read-only: one row per Montra launch of the last 14 days with its launch-time features
+(funding path, launcher history, fee setup, metadata, copy patterns), its early tracked-wallet
+flow and its outcomes. DB in read-only transactions; Montra GETs. No keys, no signing, no writes."""
 import time
 import traceback
-from collections import Counter, defaultdict
-from datetime import datetime, timezone
-from html.parser import HTMLParser
-from urllib.parse import urljoin, urlparse
+from bisect import bisect_left
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 
 import sqlalchemy as sa
 
-from agora_tracker import safehttp, serial, thesis
 from agora_tracker.config import load_config
-from agora_tracker.db import Store
 from agora_tracker.dburl import resolve_database_url
 from agora_tracker.market import AgoraMarket
-from agora_tracker.rpc import RpcClient
 
 T0 = time.time()
 UTC = timezone.utc
 cfg = load_config("/config/config.yaml")
 eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
 C = cfg.chain.chain_id
-ch = cfg.chain
 market = AgoraMarket(cfg.market)
 montra = market.montra
+NOW = datetime.now(UTC)
+WEI = 10**18
+DELTA = (0x1111 << 144) + 0x1111
 
 
 def out(tag, *a):
-    print((f"{tag}|" + "|".join(str(x) for x in a)).replace("\n", " ")[:660], flush=True)
+    print((f"{tag}|" + "|".join(str(x) for x in a)).replace("\n", " ")[:690], flush=True)
 
 
-HOT = [("UNSEEN", "6d", "2819"), ("ICE", "49", "36de"), ("CORPUS", "a0", "9215"), ("LONGCAT", "bb", "d7b6"),
-       ("PORTED", "21", "4f44"), ("IMG", "50", "fafc"), ("YTR", "5e", "54eb"), ("LiquidV", "d1", "7f2d"),
-       ("BASALT", "e3", "3ea2"), ("ARTNOM", "34", "c590"), ("POCKET", "f0", "0e52"), ("LEASH", "0d", "010f"),
-       ("SENTINEL", "6f", "2852"), ("M10", "b9", "a3e2"), ("TAIL", "c6", "b870"), ("HYDE", "59", "1df5"),
-       ("HYDRA", "80", "aba4"), ("TANGENT", "5b", "2fc9"), ("M9", "65", "07f2"), ("NECTAR", "24", "0104"),
-       ("Troy", "59", "6b2a"), ("pole", "48", "49f9"), ("PANTHEON", "89", "73a3"), ("BALLAST", "b5", "0a41"),
-       ("NUM", "e9", "4ca1"), ("CORPUS", "4d", "e9c3"), ("HI", "", "")]
-
-
-class RO:
-    engine, chain_id = eng, C
-    thesis_wallet_flows = Store.thesis_wallet_flows
-    thesis_price_path = Store.thesis_price_path
-
-
-with eng.connect() as c:
-    q = lambda sql_, **kw: c.execute(sa.text(sql_), {"c": C, **kw})  # noqa: E731
-    tracked = {r[0] for r in q("SELECT address FROM wallet_enrollment WHERE chain_id = :c AND status = 'active' "
-                               "UNION SELECT address FROM wallet_watchlist WHERE chain_id = :c AND removed_at IS NULL "
-                               "AND status = 'active'")}
-    tracked -= set(cfg.tracking.blocked_wallets)
-    toks = []
-    for sym, pre, suf in HOT:
-        rows = q("SELECT address, symbol FROM token_profiles WHERE chain_id = :c AND lower(symbol) = lower(:s) "
-                 "AND address LIKE :p AND address LIKE :x", s=sym, p=f"0x{pre}%", x=f"%{suf}").all()
-        if len(rows) > 1:
-            best = max(rows, key=lambda r: q("SELECT coalesce(max(mcap_hype), 0) FROM token_market_snapshots WHERE chain_id = :c "
-                                            "AND token = :t AND captured_at > now() - interval '1 day'", t=r[0]).scalar())
-            rows = [best]
-        if rows:
-            toks.append((sym, rows[0][0]))
-        else:
-            out("NOTFOUND", sym)
-    allrec = [r[0] for r in q("SELECT value FROM service_state WHERE key LIKE 'launchfund:%'")]
-    sym_of = {r[0]: r[1] for r in q("SELECT address, symbol FROM token_profiles WHERE chain_id = :c")}
-rec_of = {v.get("token"): v for v in allrec}
-by_f = defaultdict(list)
-for v in allrec:
-    if v.get("kind") == "transfer" and not v.get("service") and v.get("funder"):
-        by_f[v["funder"]].append(v["token"])
-out("RESOLVED", len(toks), f"{time.time() - T0:.0f}s")
-
-# ---------------------------------------------------------------- site parsing
-BUILDERS = (("framer", ("framerusercontent", "framer.com", "framer.website")), ("webflow", ("webflow",)),
-            ("wix", ("wixstatic", "wix.com")), ("carrd", ("carrd.co",)), ("lovable", ("lovable", "gptengineer")),
-            ("nextjs", ("/_next/",)), ("vite", ("/assets/index-",)), ("bolt", ("bolt.new", "stackblitz")),
-            ("gitbook", ("gitbook",)), ("netlify", ("netlify",)), ("github.io", ("github.io",)),
-            ("replit", ("replit",)), ("v0", ("v0.dev", "v0.app")), ("wordpress", ("wp-content",)))
-WAIT = re.compile(r"waitlist|coming soon|launching soon|stay tuned|join the list|early access|notify me", re.I)
-APPW = re.compile(r"connect wallet|launch app|open app|enter app|dashboard|swap|stake|deposit", re.I)
-
-
-class Page(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.title, self.meta, self.links, self.scripts, self.tags, self.heads, self.text = "", {}, [], [], [], [], []
-        self._in, self._t = None, False
-
-    def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
-        if len(self.tags) < 600:
-            self.tags.append(tag)
-        if tag == "title":
-            self._t = True
-        if tag == "meta":
-            n = (a.get("name") or a.get("property") or "").lower()
-            if n:
-                self.meta[n] = (a.get("content") or "")[:200]
-        if tag == "a" and a.get("href"):
-            self.links.append(a["href"])
-        if tag == "script" and a.get("src"):
-            self.scripts.append(a["src"])
-        if tag == "link" and a.get("href") and "stylesheet" in (a.get("rel") or ""):
-            self.scripts.append(a["href"])
-        if tag in ("h1", "h2"):
-            self._in = tag
-
-    def handle_endtag(self, tag):
-        if tag == "title":
-            self._t = False
-        if tag == self._in:
-            self._in = None
-
-    def handle_data(self, d):
-        d = d.strip()
-        if not d:
-            return
-        if self._t:
-            self.title += d
-        if self._in and len(self.heads) < 6:
-            self.heads.append(d[:70])
-        if len(self.text) < 4000:
-            self.text.append(d)
-
-
-def get(url, **kw):
-    try:
-        return safehttp.safe_get(url, timeout_s=6, deadline_s=12, **kw)
-    except safehttp.Blocked as e:
-        out("BLOCKED", url, str(e)[:80])
-    except Exception as e:  # noqa: BLE001
-        out("FETCHERR", url, type(e).__name__)
+def card_get(path):
+    for i in range(3):
+        try:
+            return montra._get(path)
+        except RuntimeError:
+            time.sleep(6 * (i + 1))
+        except Exception:  # noqa: BLE001
+            time.sleep(1.0)
     return None
 
 
-def site(sym, url, token):
-    pg = get(url)
-    if pg is None:
-        out("SITE", sym, url, "no response")
-        return None
-    body = pg.text() if "html" in (pg.content_type or "").lower() else ""
-    p = Page()
-    try:
-        p.feed(body)
-    except Exception:  # noqa: BLE001
-        pass
-    low = body.lower()
-    builders = [n for n, keys in BUILDERS if any(kk in low for kk in keys)]
-    hosts = Counter(urlparse(urljoin(url, h)).netloc.lower() for h in p.links if h.startswith(("http", "/")))
-    base = urlparse(url).netloc.lower().removeprefix("www.")
-    key = {}
-    for h in p.links:
-        full = urljoin(url, h)
-        hl = full.lower()
-        if "github.com/" in hl and "github" not in key:
-            key["github"] = full
-        elif ("docs." in hl or "gitbook" in hl or "/docs" in hl or "whitepaper" in hl or "litepaper" in hl) and "docs" not in key:
-            key["docs"] = full
-        elif ("app." in urlparse(hl).netloc or urlparse(hl).path.rstrip("/") in ("/app", "/dapp", "/launch")) and "app" not in key:
-            key["app"] = full
-        elif ("x.com/" in hl or "twitter.com/" in hl) and "x" not in key:
-            key["x"] = full
-        elif "t.me/" in hl and "tg" not in key:
-            key["tg"] = full
-        elif "discord" in hl and "discord" not in key:
-            key["discord"] = full
-    skel = hashlib.sha1(" ".join(p.tags[:400]).encode()).hexdigest()[:10]
-    script_sig = hashlib.sha1(" ".join(sorted({re.sub(r"[0-9a-f]{6,}", "H", urlparse(urljoin(url, s)).path) for s in p.scripts})).encode()).hexdigest()[:10]
-    text = " ".join(p.text)
-    out("SITE", sym, url, "status=" + str(pg.status), "bytes=" + str(len(body)), "title=" + p.title[:80],
-        "builders=" + ",".join(builders), "gen=" + p.meta.get("generator", "")[:30], "ca_listed=" + str(token.lower() in low),
-        "waitlist=" + str(bool(WAIT.search(text))), "appwords=" + str(bool(APPW.search(text))),
-        "skel=" + skel, "scripts=" + script_sig, "textlen=" + str(len(text)))
-    out("SITEKEY", sym, key, "heads=" + " / ".join(p.heads[:5]), "desc=" + (p.meta.get("og:description") or p.meta.get("description") or "")[:150],
-        "ext_hosts=" + ",".join(h for h, _ in hosts.most_common(8) if h and base not in h))
-    return key
-
-
-# ---------------------------------------------------------------- facts per token
-rpc = RpcClient(ch.rpc_urls, 10.0, 2, ch.rpc_batch_size, expected_chain_id=ch.chain_id)
-web = thesis.WebChecker(workers=3, max_pending=10)
-b = thesis.ThesisBuilder(RO(), market, rpc, tracked=lambda: tracked, muted=cfg.tracking.muted_wallets,
-                         web=web, web_wait_s=14, budget_s=30)
-cards = {}
-for sym, a in toks:
-    if time.time() - T0 > 780:
-        out("TIMEOUT_FACTS", sym)
-        break
-    try:
-        info = market.token(a)
-        card = montra.card(a) if montra else None
-        cards[a] = card
-        f = b.facts(a, info)
-        bull, bear = thesis.compose(f)
-        keep = ("fee_pct", "fee_to", "early_fee_pct", "early_window_s", "holders", "graduated", "burned_pct", "outside_lps",
-                "traders", "holding", "net_24h", "buyers_24h", "peak_usd", "bundle_pct", "others_n", "others_pct",
-                "others_held_pct", "others_held_exact", "creator_pct", "site_lists_ca", "site_ca_soon", "repo",
-                "repo_created_at", "repo_commits", "launched_at")
-        out("FACTS", sym, {kk: (round(v, 2) if isinstance(v, float) else v) for kk, v in vars(f).items() if kk in keep and v is not None})
-        out("THESIS", sym, "bull=" + " ; ".join(x.text for x in bull[:4]), "bear=" + " ; ".join(x.text for x in bear[:4]))
-        out("PITCH", sym, (f.pitch or "")[:220])
-        url = thesis.site_url(card, info)
-        key = site(sym, url, a) if url else None
-        if not url:
-            out("SITE", sym, "no https site", "x=" + str(info.x_url if info else None))
-        for kind in ("app", "docs"):
-            u = (key or {}).get(kind)
-            if u and u.startswith("https://"):
-                pg = get(u)
-                if pg is not None:
-                    body = pg.text() if "html" in (pg.content_type or "").lower() else ""
-                    p2 = Page()
-                    try:
-                        p2.feed(body)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    t2 = " ".join(p2.text)
-                    out("SUB", sym, kind, u[:90], "status=" + str(pg.status), "bytes=" + str(len(body)), "title=" + p2.title[:60],
-                        "waitlist=" + str(bool(WAIT.search(t2))), "appwords=" + str(bool(APPW.search(t2))),
-                        "heads=" + " / ".join(p2.heads[:4]))
-    except Exception as e:  # noqa: BLE001
-        out("ERR", sym, type(e).__name__, str(e)[:160], traceback.format_exc().splitlines()[-2:])
-web.close()
-out("FACTS_DONE", f"{time.time() - T0:.0f}s")
-
-# ---------------------------------------------------------------- two-hop funding
 try:
-    def client(urls):
-        return RpcClient(urls, 12.0, 2, ch.rpc_batch_size, expected_chain_id=ch.chain_id)
-    arch_urls = serial.archive_urls(ch.rpc_urls, client)
-    out("ARCHIVE", len(arch_urls))
-    arch = serial._Patient(client(arch_urls), (1.0, 3.0, 9.0), time.sleep) if arch_urls else None
-    if arch is not None:
-        head = int(str(arch.call("eth_blockNumber", [])), 16)
-        pause = lambda: time.sleep(0.04)  # noqa: E731
-        # creators of hot tokens with no record (older than the 14-day backfill)
-        for sym, a in toks:
-            if a in rec_of or time.time() - T0 > 1150:
-                continue
-            card = cards.get(a)
-            if not card or not card.get("creator"):
-                out("NOREC", sym, "no Montra creator")
-                continue
-            cr = str(card["creator"]).lower()
-            r = serial.funding_of(arch, cr, int(card["launchBlock"]) if card.get("launchBlock") else None, head, pause)
-            f = r.get("funder")
-            out("OLDFUND", sym, "creator=" + cr, r.get("kind"), "funder=" + str(f), "amt=" + str(r.get("amount")),
-                "at=" + (datetime.fromtimestamp(r["funded_at"], UTC).strftime("%m-%d %H:%M") if r.get("funded_at") else "-"),
-                "funder_launches_in_db=" + str(len(by_f.get(f, []))) if f else "")
-            if f:
-                rec_of[a] = {"token": a, "kind": "transfer", "funder": f, "block": r.get("block"), "creator": cr}
-        # parents of funders: the 27's funders plus every cluster funder with 3+ launches
-        targets = {}
-        for sym, a in toks:
-            v = rec_of.get(a) or {}
-            if v.get("kind") == "transfer" and v.get("funder") and not v.get("service"):
-                targets.setdefault(v["funder"], (v.get("block"), sym))
-        for f_, lst in by_f.items():
-            if len(lst) >= 3:
-                blocks = [rec_of.get(t, {}).get("block") for t in lst]
-                blocks = [x for x in blocks if x]
-                targets.setdefault(f_, (min(blocks) if blocks else None, "cluster:" + ",".join(sym_of.get(t, "?") for t in lst[:4])))
-        parents = {}
-        for f_, (blk, why) in targets.items():
-            if time.time() - T0 > 1300:
-                out("TIMEOUT_PARENTS", len(parents))
+    rate = market.hype_usd() or 0.0
+    since = NOW - timedelta(days=14)
+    with eng.connect() as c:
+        q = lambda sql_, **kw: c.execute(sa.text(sql_), {"c": C, **kw})  # noqa: E731
+        tracked = {r[0] for r in q("SELECT address FROM wallet_enrollment WHERE chain_id = :c AND status = 'active' "
+                                   "UNION SELECT address FROM wallet_watchlist WHERE chain_id = :c AND removed_at IS NULL "
+                                   "AND status = 'active'")}
+        tracked -= set(cfg.tracking.blocked_wallets)
+        L = [dict(r) for r in q("SELECT address, symbol, name, launched_at FROM token_profiles WHERE chain_id = :c "
+                                "AND launchpad = 'montra' AND launched_at >= :s ORDER BY launched_at", s=since).mappings()]
+        La = [r["address"] for r in L]
+        allrec = [r[0] for r in q("SELECT value FROM service_state WHERE key LIKE 'launchfund:%'")]
+        # every snapshot of these tokens, in memory: (time, mcap, price)
+        path = defaultdict(list)
+        for r in q("SELECT token, extract(epoch FROM captured_at)::float, mcap_hype::float, price_hype::float "
+                   "FROM token_market_snapshots WHERE chain_id = :c AND token = ANY(:a) ORDER BY captured_at", a=La):
+            path[r[0]].append((r[1], r[2], r[3]))
+        # earlier tokens of every launchpad, for ticker copies: symbol -> [(launched, peak_hype)]
+        sym_hist = defaultdict(list)
+        for r in q("SELECT lower(p.symbol), extract(epoch FROM p.launched_at)::float, max(s.mcap_hype)::float "
+                   "FROM token_profiles p JOIN token_market_snapshots s ON s.chain_id = p.chain_id AND s.token = p.address "
+                   "WHERE p.chain_id = :c AND p.launched_at IS NOT NULL GROUP BY 1, 2"):
+            sym_hist[r[0]].append((r[1], r[2] or 0))
+        alerts = defaultdict(list)
+        for r in q("SELECT extract(epoch FROM created_at)::float t, payload->>'token' tok, payload->>'type' ty, "
+                   "payload->>'kind' kd, payload->>'qty' qty, payload->>'hype_wei' hw, payload->>'decimals' dec, "
+                   "payload->>'wallet' w FROM notification_outbox WHERE payload->>'token' = ANY(:a) AND status = 'sent' "
+                   "AND coalesce(last_error, '') NOT LIKE 'suppressed%' ORDER BY id", a=La).mappings():
+            alerts[r["tok"]].append(dict(r))
+        buys = defaultdict(list)
+        for r in q("SELECT token, wallet, extract(epoch FROM block_time)::float, hype_wei FROM trades WHERE chain_id = :c "
+                   "AND token = ANY(:a) AND kind = 'BUY' AND block_time IS NOT NULL ORDER BY block_time", a=La):
+            if r[1] in tracked:
+                buys[r[0]].append((r[2], r[1], int(r[3] or 0) / WEI))
+    out("BASE", "launches", len(L), "records", len(allrec), "tracked", len(tracked), "rate", rate, f"{time.time() - T0:.0f}s")
+
+    rec = {v.get("token"): v for v in allrec}
+    by_f, by_c = defaultdict(list), defaultdict(list)          # launcher -> [(launched_at, token)]
+    for v in allrec:
+        la_ = v.get("launched_at") or 0
+        if v.get("kind") == "transfer" and not v.get("service") and v.get("funder"):
+            by_f[v["funder"]].append((la_, v["token"]))
+        if v.get("creator"):
+            by_c[v["creator"]].append((la_, v["token"]))
+
+    def peak_before(tok, t, upto=None):
+        """max market cap (HYPE) of tok observed before time t (and at most `upto` after its first point)."""
+        best = 0.0
+        for ts_, m, _ in path.get(tok, ()):
+            if ts_ >= t:
                 break
-            try:
-                r = serial.funding_of(arch, f_, int(blk) if blk else None, head, pause)
-                code = arch.call("eth_getCode", [r["funder"], "latest"]) if r.get("funder") else None
-                nonce = int(str(arch.call("eth_getTransactionCount", [r["funder"], "latest"])), 16) if r.get("funder") else None
-                parents[f_] = r.get("funder")
-                out("PARENT", why[:60], "funder=" + f_, r.get("kind"), "parent=" + str(r.get("funder")), "amt=" + str(r.get("amount")),
-                    "at=" + (datetime.fromtimestamp(r["funded_at"], UTC).strftime("%m-%d %H:%M") if r.get("funded_at") else "-"),
-                    "parent_contract=" + str(bool(code and len(code) > 2)), "parent_nonce=" + str(nonce),
-                    "funder_launches=" + str(len(by_f.get(f_, []))))
-            except Exception as e:  # noqa: BLE001
-                out("PARENTERR", f_, type(e).__name__)
-        shared = Counter(p for p in parents.values() if p)
-        out("SHARED_PARENTS", [(p, n, [f_[:10] for f_, pp in parents.items() if pp == p]) for p, n in shared.most_common(10) if n >= 2])
+            best = max(best, m or 0)
+        return best
+
+    def p3(tok):
+        ms = sorted((m or 0 for _, m, _ in path.get(tok, ())), reverse=True)
+        return ms[2] if len(ms) >= 3 else (ms[0] if ms else None)
+
+    def at(tok, t):
+        """market cap (HYPE) at the last snapshot at or before t, if within 2 h; else None."""
+        xs = path.get(tok, ())
+        i = bisect_left([x[0] for x in xs], t + 1e-6) - 1
+        if i >= 0 and t - xs[i][0] <= 7200:
+            return xs[i][1]
+        return None
+
+    # cards
+    cards = {}
+    t1 = time.time()
+    for a in La:
+        if time.time() - t1 > 600:
+            out("CARDS_TIMEOUT", len(cards))
+            break
+        j = card_get(f"/api/tokens/{a}")
+        if isinstance(j, dict):
+            cards[a] = j
+        time.sleep(0.1)
+    out("CARDS", len(cards), f"{time.time() - T0:.0f}s")
+
+    handle_first = {}
+    def handle(cd):
+        m = (cd or {}).get("metadata") or {}
+        v = m.get("twitter")
+        if isinstance(v, str) and v.strip():
+            h = v.strip().rstrip("/").split("/")[-1].split("?")[0].lower().lstrip("@")
+            if h and h not in ("x.com", "twitter.com", "home", "i", "1"):
+                return h
+        return None
+    for r in L:   # launch order: the first launch to use a handle owns it
+        h = handle(cards.get(r["address"]))
+        if h and h not in handle_first:
+            handle_first[h] = r["address"]
+
+    out("COLS", "a10|sym|launched|kind|svc|fprint|delay_m|amt|f_prior|f_prior_win|f_prior_dead|c_prior|c_prior_win|c_prior_dead|"
+        "fee|rkind|early|web|x|tg|handle_reused|desc|grad|holders|copy_of_winner|p3_usd|now_usd|mc24_usd|tb30|tb60|tbh60|first_tb_m|"
+        "alert_m|alert_mc_usd|peak_after_usd|n_alerts|n_buy_alerts|snaps")
+    for r in L:
+        a = r["address"]
+        try:
+            v = rec.get(a) or {}
+            cd = cards.get(a) or {}
+            m = cd.get("metadata") or {}
+            pool = cd.get("pool") or {}
+            la_ = v.get("launched_at") or (r["launched_at"].timestamp() if r["launched_at"] else None)
+            f_, cr = v.get("funder"), v.get("creator") or (str(cd.get("creator") or "").lower() or None)
+            fprior = [t for (t0, t) in by_f.get(f_, []) if la_ and t0 and t0 < la_ and t != a] if (v.get("kind") == "transfer" and not v.get("service") and f_) else []
+            cprior = [t for (t0, t) in by_c.get(cr, []) if la_ and t0 and t0 < la_ and t != a] if cr else []
+            win = lambda lst: sum(1 for t in lst if peak_before(t, la_) * rate >= 100_000)  # noqa: E731
+            dead = lambda lst: sum(1 for t in lst if 0 < peak_before(t, la_) * rate < 25_000)  # noqa: E731
+            fp = bool(f_ and cr and (int(f_, 16) - int(cr, 16) == DELTA or f_[6:38] == cr[6:38]))
+            delay = (la_ - v["funded_at"]) / 60 if la_ and v.get("funded_at") else None
+            pips = pool.get("totalFeePips") or cd.get("totalFeePips")
+            h = handle(cd)
+            sym = (r["symbol"] or "").lower()
+            copy = any(t0 < (la_ or 0) - 600 and pk * rate >= 50_000 for t0, pk in sym_hist.get(sym, ()))
+            card_mc = cd.get("marketCapUsd")
+            pk3 = p3(a)
+            mc24 = at(a, la_ + 86400) if la_ else None
+            bl = buys.get(a, [])
+            tb30 = len({w for t, w, _ in bl if la_ and t <= la_ + 1800})
+            tb60 = len({w for t, w, _ in bl if la_ and t <= la_ + 3600})
+            tbh60 = sum(h_ for t, _, h_ in bl if la_ and t <= la_ + 3600)
+            ftb = (bl[0][0] - la_) / 60 if bl and la_ else None
+            al = alerts.get(a, [])
+            sig = [x for x in al if x["ty"] == "trade" and x["kd"] == "BUY"]
+            alert_m = alert_mc = peak_after = None
+            if sig:
+                x0 = sig[0]
+                alert_m = (x0["t"] - la_) / 60 if la_ else None
+                try:
+                    px = (int(x0["hw"]) / WEI) / (int(x0["qty"]) / 10 ** int(x0["dec"] or 18))
+                    sup = next((mm / pp for _, mm, pp in reversed(path.get(a, ())) if mm and pp), None)
+                    alert_mc = px * sup * rate if sup else None
+                except (TypeError, ValueError, ZeroDivisionError):
+                    pass
+                after = [mm for ts_, mm, _ in path.get(a, ()) if ts_ >= x0["t"] and mm]
+                peak_after = max(after) * rate if after else None
+            f1 = lambda x: "" if x is None else (f"{x:.0f}" if abs(x) >= 10 else f"{x:.2f}")  # noqa: E731
+            out("ROW", a[:10], (r["symbol"] or "?")[:14].replace("|", "/"), f"{la_:.0f}" if la_ else "", v.get("kind") or "untraced",
+                int(bool(v.get("service"))), int(fp), f1(delay), f1(v.get("amount")),
+                len(fprior), win(fprior), dead(fprior), len(cprior), win(cprior), dead(cprior),
+                f"{float(pips) / 10_000:g}" if pips else "", str(cd.get("recipientKind") or "").lower(),
+                int(bool(pool.get("earlyBuyFeeStartPips"))), int(bool(isinstance(m.get("website"), str) and m.get("website").strip())),
+                int(bool(h)), int(bool(isinstance(m.get("telegram"), str) and m.get("telegram"))), int(bool(h and handle_first.get(h) != a)),
+                len(str(cd.get("description") or m.get("description") or "")), str((cd.get("graduation") or {}).get("stage") or ""),
+                cd.get("holders") if cd.get("holders") is not None else "", int(copy),
+                f1(pk3 * rate if pk3 is not None else None), f1(float(card_mc) if card_mc is not None else None),
+                f1(mc24 * rate if mc24 is not None else None), tb30, tb60, f1(tbh60), f1(ftb), f1(alert_m), f1(alert_mc),
+                f1(peak_after), len(al), len(sig), len(path.get(a, ())))
+        except Exception as e:  # noqa: BLE001
+            out("ROWERR", a[:10], type(e).__name__, str(e)[:120])
 except Exception as e:  # noqa: BLE001
-    out("ERR_FUND", type(e).__name__, str(e)[:160], traceback.format_exc().splitlines()[-3:])
+    out("ERR", type(e).__name__, str(e)[:200], traceback.format_exc().splitlines()[-3:])
 out("DONE", f"{time.time() - T0:.0f}s")
 
-
-# ---------------------------------------------------------------- launch-tool fingerprint + Montra launch rate
+# ---- the three Ascend tokens on the list: launch facts and the creator's funding
 try:
-    DELTA = (0x1111 << 144) + 0x1111
-    fam = []
-    mids = defaultdict(list)
-    for v in allrec:
-        f_, cr = v.get("funder"), v.get("creator")
-        if cr:
-            mids[cr[6:38]].append(("creator", v.get("token")))
-        if f_ and cr:
-            d = int(f_, 16) - int(cr, 16)
-            if d == DELTA or f_[6:38] == cr[6:38]:
-                fam.append(v)
-    out("FPRINT", "pairs", len(fam), "exact_delta", sum(1 for v in fam if int(v["funder"], 16) - int(v["creator"], 16) == DELTA),
-        ",".join(f"{sym_of.get(v.get('token'), '?')}@{datetime.fromtimestamp(v['launched_at'], UTC).strftime('%m-%d') if v.get('launched_at') else '-'}"
-                 for v in sorted(fam, key=lambda v: v.get("launched_at") or 0)[:60]))
+    from agora_tracker import serial
+    from agora_tracker.rpc import RpcClient
+    ASC = {"ICE": "0x49c08c6bb912f512a467a2973fb93cb2c91436de", "POCKET": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+           "HI": "0xc75f783646739542c1e3680fd64424a0c4088d69"}
     with eng.connect() as c:
-        pk = {r[0]: r[1] for r in c.execute(sa.text(
-            "SELECT token, max(mcap_hype)::float FROM token_market_snapshots WHERE chain_id = :c AND token = ANY(:a) GROUP BY token"),
-            {"c": C, "a": [v["token"] for v in fam]})}
-        rate = market.hype_usd() or 0
-    out("FPRINT_PEAKS", ",".join(f"{sym_of.get(v['token'], '?')}:{(pk.get(v['token']) or 0) * rate / 1e3:.0f}K" for v in fam[:60]))
-    dup = [(m, lst) for m, lst in mids.items() if len(lst) > 1]
-    out("MIDDUP", len(dup), [(m[:8], [sym_of.get(t, "?") for _, t in lst][:6]) for m, lst in dup[:10]])
+        rows = {r["token"]: dict(r) for r in c.execute(sa.text(
+            "SELECT token, creator, block_number, dev_buy_tokens::float AS dev, supply_seeded::float AS seeded, fee_pips, "
+            "builder_fee_pips, recipient, escrow, launched_at FROM ascend_launches WHERE chain_id = :c AND token = ANY(:a)"),
+            {"c": C, "a": list(ASC.values())}).mappings()}
+    ch = cfg.chain
+    def client(urls):
+        return RpcClient(urls, 12.0, 2, ch.rpc_batch_size, expected_chain_id=ch.chain_id)
+    urls = serial.archive_urls(ch.rpc_urls, client)
+    arch = serial._Patient(client(urls), (1.0, 3.0, 9.0), time.sleep) if urls else None
+    head = int(str(arch.call("eth_blockNumber", [])), 16) if arch else None
+    for sym, a in ASC.items():
+        r = rows.get(a)
+        if not r:
+            out("ASC", sym, "no ascend_launches row")
+            continue
+        fund = serial.funding_of(arch, r["creator"], int(r["block_number"]), head, lambda: time.sleep(0.04)) if arch else {}
+        f_ = fund.get("funder")
+        out("ASC", sym, "creator=" + r["creator"], "launched=" + str(r["launched_at"]), "dev_buy_pct=" +
+            (f"{100 * r['dev'] / r['seeded']:.1f}" if r.get("seeded") else "-"), "fee_pips=" + str(r["fee_pips"]),
+            "builder_fee_pips=" + str(r["builder_fee_pips"]), "recipient=" + str(r["recipient"]), "escrow=" + str(r["escrow"]),
+            "fund=" + str(fund.get("kind")), "funder=" + str(f_), "amt=" + str(fund.get("amount")),
+            "funded=" + (datetime.fromtimestamp(fund["funded_at"], UTC).strftime("%m-%d %H:%M") if fund.get("funded_at") else "-"),
+            "funder_montra_launches=" + str(len(by_f.get(f_, []))) if f_ else "")
+        if f_:
+            with eng.connect() as c:
+                n = c.execute(sa.text("SELECT count(*) FROM ascend_launches WHERE chain_id = :c AND creator = :f"), {"c": C, "f": f_}).scalar()
+                n2 = c.execute(sa.text("SELECT count(*) FROM ascend_launches WHERE chain_id = :c AND creator = :cr"), {"c": C, "cr": r["creator"]}).scalar()
+            out("ASC2", sym, "funder_as_ascend_creator=" + str(n), "creator_ascend_launches=" + str(n2))
 except Exception as e:  # noqa: BLE001
-    out("ERR_FP", type(e).__name__, str(e)[:160])
-try:
-    seen, n24, n_known, oldest = 0, 0, 0, None
-    with eng.connect() as c:
-        known = {r[0] for r in c.execute(sa.text("SELECT address FROM token_profiles WHERE chain_id = :c AND launchpad = 'montra' "
-                                                 "AND launched_at > now() - interval '30 hours'"), {"c": C})}
-    cut = time.time() - 86400
-    for page in range(1, 41):
-        j = montra._get("/api/tokens", sort="new", limit=100, page=page)
-        items = (j or {}).get("tokens") if isinstance(j, dict) else None
-        if not items:
-            break
-        for x in items:
-            la = float(x.get("launchedAt") or 0)
-            la = la / 1000 if la > 1e11 else la
-            seen += 1
-            oldest = la if oldest is None else min(oldest, la)
-            if la >= cut:
-                n24 += 1
-                n_known += str(x.get("address", "")).lower() in known
-        if oldest is not None and oldest < cut:
-            break
-        time.sleep(0.4)
-    out("MONTRA_RATE", "listed", seen, "launched_24h", n24, "of_which_in_our_profiles", n_known,
-        "oldest_listed", datetime.fromtimestamp(oldest, UTC).strftime("%m-%d %H:%M") if oldest else "-")
-except Exception as e:  # noqa: BLE001
-    out("ERR_RATE", type(e).__name__, str(e)[:160])
+    out("ERR_ASC", type(e).__name__, str(e)[:200], traceback.format_exc().splitlines()[-3:])
 out("DONE2", f"{time.time() - T0:.0f}s")
+
+# ---- same-ticker copies launched after each hot token
+try:
+    HOTA = ["0x6d1523348ad84210ee51d08676618ff5dd2b2819", "0x49c08c6bb912f512a467a2973fb93cb2c91436de", "0xa0d3c65d7de62931c1a0cf62fb9bbdac7af29215",
+            "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6", "0x21436b58f67724025a53c396f796dcd50c6d4f44", "0x50406a751c7daf490b38e4ca118243c2e3b6fafc",
+            "0x5ebd8efb0ff0387702365ec0baccda20621f54eb", "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d", "0xe3ef2f06a1cc59c027507817a0270ab6f2dd3ea2",
+            "0x345d1e58ea14d2bfeeaadcb9d5c13aa74d30c590", "0xf0394d1e25be152c9746791f5da3b287743f0e52", "0x0d442948a8748f0296af853c85ec054d875c010f",
+            "0x6f53f9833a9da0590b301f17cf3155282bbb2852", "0xb97b1a77c2039addc78b594300c4f69ebbcba3e2", "0xc6333959d096f151dee397ac56c9259a1127b870",
+            "0x594267928a0e4aa76e34ac441b116e01ff231df5", "0x800c19e154a472edf6140973336b728223cdaba4", "0x5bc7c1f1afc2d1c51a0bdfc241cb525bc4b02fc9",
+            "0x65b67f72cc85cb04ee2594884547871a807507f2", "0x246d90fc0f10e9c3591ab2c31a4c335437ea0104", "0x597e37295e8ee74d55969def5007dd5afb3a6b2a",
+            "0x48e3620e58300cfa34db5fa7132e875aa26549f9", "0x892723bf41f2e1af70adb1ff19036810888473a3", "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+            "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1", "0x4d846ac505a3205a37e139385cc65b1ee226e9c3", "0xc75f783646739542c1e3680fd64424a0c4088d69"]
+    with eng.connect() as c:
+        for r in c.execute(sa.text("""
+            SELECT o.symbol, o.address, count(x.address) n, count(x.address) FILTER (WHERE x.launched_at <= o.launched_at + interval '24 hours') n24,
+                   string_agg(DISTINCT x.launchpad, ',') pads,
+                   count(x.address) FILTER (WHERE x.launchpad = 'eleos') n_eleos,
+                   max(pk.m)::float * :rate peak_usd,
+                   count(x.address) FILTER (WHERE pk.m * :rate >= 50000) n50
+            FROM token_profiles o
+            LEFT JOIN token_profiles x ON x.chain_id = o.chain_id AND x.address <> o.address AND lower(x.symbol) = lower(o.symbol)
+                 AND x.launched_at > o.launched_at
+            LEFT JOIN LATERAL (SELECT max(mcap_hype) m FROM token_market_snapshots s WHERE s.chain_id = x.chain_id AND s.token = x.address) pk ON true
+            WHERE o.chain_id = :c AND o.address = ANY(:a) GROUP BY o.symbol, o.address"""), {"c": C, "a": HOTA, "rate": rate}).mappings():
+            out("COPYAFTER", r["symbol"], r["address"][:10], "n=" + str(r["n"]), "within24h=" + str(r["n24"]), "eleos=" + str(r["n_eleos"]),
+                "pads=" + str(r["pads"]), "copies>=50K=" + str(r["n50"]), "best_copy=$" + (f"{r['peak_usd'] / 1e3:.0f}K" if r["peak_usd"] else "-"))
+except Exception as e:  # noqa: BLE001
+    out("ERR_COPY", type(e).__name__, str(e)[:200])
+out("DONE3", f"{time.time() - T0:.0f}s")
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
