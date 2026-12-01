@@ -89,15 +89,27 @@ def funding_of(rpc: Any, addr: str, launch_block: int | None, head: int,
 ARCHIVE_PROBE_ADDR = "0x0af518dad4da0339aad6870419b0d1126d16cd69"   # any address: state, not value
 
 
-def archive_urls(urls: list[str], client: Callable[[list[str]], Any], block: int = 1_000_000
-                 ) -> list[str]:
-    """The endpoints that answer a balance read at an old block. On 2026-11-30 only Kinetiq's
-    did: Agora's prunes old state ("missing trie node"), ElysPump 502s, Kleos is gone. A
-    tracer that rotated onto a pruned node failed every trace."""
+BLOCKS_PER_DAY = int(7.8 * 86400)
+
+
+def archive_blocks(head: int) -> list[int]:
+    """Old blocks an endpoint must serve: early chain, mid-history and a day ago. Agora's
+    endpoint answers at block 1,000,000 but not at 9,000,000 (2026-12-01), so a single early
+    probe let a pruned node through and every trace failed again."""
+    return sorted({1_000_000, max(1, head // 2), max(1, head - BLOCKS_PER_DAY)})
+
+
+def archive_urls(urls: list[str], client: Callable[[list[str]], Any],
+                 blocks: list[int] | None = None) -> list[str]:
+    """The endpoints that answer a balance read at every one of `blocks` (default: probed
+    from the current head). On 2026-11-30 only Kinetiq's did: Agora's prunes old state
+    ("missing trie node"), ElysPump 502s, Kleos is gone."""
     ok = []
     for u in urls:
         try:
-            client([u]).call("eth_getBalance", [ARCHIVE_PROBE_ADDR, hex(block)])
+            one = client([u])
+            for b in blocks or archive_blocks(int(str(one.call("eth_blockNumber", [])), 16)):
+                one.call("eth_getBalance", [ARCHIVE_PROBE_ADDR, hex(b)])
             ok.append(u)
         except Exception as e:  # noqa: BLE001 - not an archive endpoint (or down right now)
             log.info("serial: %s cannot serve old state (%s)", u, type(e).__name__)

@@ -226,7 +226,9 @@ def test_only_endpoints_that_serve_old_state_are_used():
             self.u = urls[0]
 
         def call(self, m, p):
-            if "pruned" in self.u:
+            if m == "eth_blockNumber":
+                return hex(14_000_000)
+            if "pruned" in self.u and int(p[1], 16) > 2_000_000:   # early state kept only
                 raise RuntimeError("missing trie node")
             if "down" in self.u:
                 raise RuntimeError("HTTP 502")
@@ -234,6 +236,7 @@ def test_only_endpoints_that_serve_old_state_are_used():
     assert serial.archive_urls(["https://archive", "https://pruned", "https://down"], One) == [
         "https://archive"]
     assert serial.archive_urls(["https://pruned"], One) == []
+    assert serial.archive_blocks(14_000_000) == [1_000_000, 7_000_000, 14_000_000 - 673_920]
 
 
 def test_the_tracer_waits_when_no_endpoint_has_old_state(store):
