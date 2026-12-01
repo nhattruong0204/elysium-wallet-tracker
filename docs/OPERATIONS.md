@@ -587,6 +587,8 @@ BUY, cluster-buy and new-pool cards carry a short case for and against the token
 ⚠️ 5% fee on every trade
 ```
 
+**Quote block (2026-12-01).** The whole block sits in one Telegram quote block, like the trader banner, so it stands out on the card and can be selected and copied in one piece. The serial-launcher warning sits inside it, as the first ⚠️ line.
+
 **📣** is the project's own description: its site's meta description, else the Montra card's. It is quoted and escaped, never checked, and dropped when it is filler such as "Created on https://…".
 
 **The rules.** Most ✅ rules have a ⚠️ twin that fires on the opposite fact. A block that could only say "buy" would be a pitch: half of the tokens that peaked above $500K later traded below 35% of that peak (runner study, PR #155). Thresholds come from that study and the Eleos and Yutori investigations.

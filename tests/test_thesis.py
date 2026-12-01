@@ -148,10 +148,12 @@ def test_render_escapes_everything_and_keeps_tags_balanced():
     text = "\n".join(lines)
     parse(text)
     assert "<script>" not in text and "&lt;script&gt;" in text
-    assert lines[0] == "🧠 <b>Thesis</b> · <i>checked facts, not advice</i>"
-    assert lines[2].startswith("✅ ") and lines[3] == "⚠️ 5% fee"
+    # one quote block, like the trader banner, so it can be spotted and copied as a piece
+    assert lines[0] == "<blockquote>🧠 <b>Thesis</b> · <i>checked facts, not advice</i>"
+    assert lines[2].startswith("✅ ") and lines[3] == "⚠️ 5% fee</blockquote>"
+    assert text.count("<blockquote>") == 1 and text.endswith("</blockquote>")
     assert thesis.render(None, bull, bear, compact=True) == [
-        "🧠 ✅ 6 of 11 &lt;b&gt;tracked&lt;/b&gt; &amp; more · ⚠️ 5% fee"]
+        "<blockquote>🧠 ✅ 6 of 11 &lt;b&gt;tracked&lt;/b&gt; &amp; more · ⚠️ 5% fee</blockquote>"]
     assert thesis.render(None, [], [], compact=False) == []
     assert thesis.render(None, [], [], compact=True) == []
 
@@ -461,21 +463,21 @@ def test_full_block_once_then_one_line_and_again_on_a_new_warning():
     b, now = builder(store, card=card, repeat_s=3600)
     p = {"type": "trade", "kind": "BUY", "token": TOK}
     first = b.block(1, p, INFO)
-    assert first[0] == "🧠 <b>Thesis</b> · <i>checked facts, not advice</i>"
+    assert first[0] == "<blockquote>🧠 <b>Thesis</b> · <i>checked facts, not advice</i>"
     assert "✅ 4 of 4 tracked wallets that bought still hold" in first
-    assert "⚠️ 5% fee on every trade" in first
-    assert b.block(2, p, INFO) == [
-        "🧠 ✅ 4 of 4 tracked wallets that bought still hold · ⚠️ 5% fee on every trade"]
+    assert "⚠️ 5% fee on every trade</blockquote>" in first
+    assert b.block(2, p, INFO) == ["<blockquote>🧠 ✅ 4 of 4 tracked wallets that bought still "
+                                   "hold · ⚠️ 5% fee on every trade</blockquote>"]
     assert b.block_forms(1, p, INFO) == (first, b.block(2, p, INFO))
     assert b.block(1, p, INFO) == first        # a retry of the first alert: in full again
     now[0] += 200                              # past the database cache
     store.rows = [row(W[i], holds=False, sold=5) for i in range(4)]
     third = b.block(3, p, INFO)
-    assert third[0].startswith("🧠 <b>Thesis</b>")      # a new warning: in full
-    assert "⚠️ All 4 tracked wallets that bought have sold" in third
+    assert third[0].startswith("<blockquote>🧠 <b>Thesis</b>")      # a new warning: in full
+    assert any("⚠️ All 4 tracked wallets that bought have sold" in x for x in third)
     assert len(b.block(4, p, INFO)) == 1
     now[0] += 3600
-    assert b.block(5, p, INFO)[0].startswith("🧠 <b>Thesis</b>")
+    assert b.block(5, p, INFO)[0].startswith("<blockquote>🧠 <b>Thesis</b>")
 
 
 def test_a_failing_source_costs_only_its_own_lines_and_is_not_hammered():
@@ -492,7 +494,7 @@ def test_a_failing_source_costs_only_its_own_lines_and_is_not_hammered():
     card = {"pool": {"totalFeePips": 10000}, **CARD}
     b, _ = builder(store, card=card, rpc=DownRpc())
     lines = b.block(1, {"type": "cluster", "token": TOK}, INFO)
-    assert "✅ Low 1% fee" in lines
+    assert any(x.startswith("✅ Low 1% fee") for x in lines)
     b.block(2, {"type": "cluster", "token": TOK}, INFO)
     assert store.calls == 1 and DownRpc.calls == 1      # both cooled down
 
@@ -533,7 +535,7 @@ def test_the_sites_own_words_and_facts_reach_the_block():
         lines = b.block(1, {"type": "trade", "kind": "BUY", "token": TOK}, INFO)
         assert lines[1] == ("📣 <i>“Ranked trading duels on real Hyperliquid prices, settled on "
                             "Elysium.”</i>")
-        assert "✅ Project site lists this contract" in lines
+        assert any("✅ Project site lists this contract" in x for x in lines)
     finally:
         w.close()
 

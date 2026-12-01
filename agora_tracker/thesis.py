@@ -264,12 +264,22 @@ def compose(f: Facts) -> tuple[list[Line], list[Line]]:
     return order(bull), order(bear)
 
 
+def quote(lines: list[str]) -> list[str]:
+    """Wrap lines in one Telegram quote block, like the trader banner: set apart on the card
+    and selectable as one piece, so the thesis is quick to spot and to copy (owner,
+    2026-12-01)."""
+    if not lines:
+        return []
+    return [f"<blockquote>{lines[0]}", *lines[1:-1], f"{lines[-1]}</blockquote>"] \
+        if len(lines) > 1 else [f"<blockquote>{lines[0]}</blockquote>"]
+
+
 def render(pitch: str | None, bull: list[Line], bear: list[Line], *, compact: bool) -> list[str]:
-    """Telegram HTML lines (every external string escaped)."""
+    """Telegram HTML lines in a quote block (every external string escaped)."""
     if compact:
         bits = ([f"✅ {esc(bull[0].text)}"] if bull else []) + \
                ([f"⚠️ {esc(bear[0].text)}"] if bear else [])
-        return [f"🧠 {' · '.join(bits)}"] if bits else []
+        return quote([f"🧠 {' · '.join(bits)}"]) if bits else []
     if not (pitch or bull or bear):
         return []
     out = ["🧠 <b>Thesis</b> · <i>checked facts, not advice</i>"]
@@ -277,7 +287,7 @@ def render(pitch: str | None, bull: list[Line], bear: list[Line], *, compact: bo
         out.append(f"📣 <i>“{esc(pitch)}”</i>")
     out += [f"✅ {esc(x.text)}" for x in bull]
     out += [f"⚠️ {esc(x.text)}" for x in bear]
-    return out
+    return quote(out)
 
 
 _URL = re.compile(r"https?://\S+|www\.\S+", re.I)
