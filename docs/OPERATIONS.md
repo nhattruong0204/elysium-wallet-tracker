@@ -599,6 +599,23 @@ How it runs:
 - For tokens on MONTRA-quoted pools, the report uses only Montra's snapshots, because Agora's snapshots of those pools carry the market cap in MONTRA units.
 - After each published report, the Consensus bot posts a phone-sized summary in its group: the summary line and the top 12 tokens by market cap now, with two one-tap buttons, "Open this report" and "All reports" (the `reports` branch). It uses the `CONSENSUS_TG_BOT_TOKEN` and `CONSENSUS_TG_CHAT_ID` secrets. A Telegram failure is logged with HTTP status only and does not undo the report.
 
+### JSON sidecar and the 4-hourly analyst
+
+Each run also publishes `reports/<date>/<HHMM>.json` and `reports/latest.json`: the window's tokens with the fields the market analyst needs (field list in `docs/ANALYST.md`):
+- tracked flows in the window;
+- tracked buyers in the token's first hour;
+- launch funding;
+- Montra's fee and anti-snipe setup;
+- the paper book's rules, open positions and trades closed in the window.
+
+The script prints it after the markdown, behind a `<!-- card-report-json -->` line; the workflow splits the two and publishes nothing if the JSON does not parse. `--no-json` turns it off.
+
+- **Watch list.** The workflow reads `analysis/watch.txt` from the `reports` branch and passes up to 120 addresses as `--watch`. Those tokens appear in the JSON's `watch[]` even in windows where they got no card, so the analyst can score its earlier picks. They never appear in the markdown table.
+- **Public branch.** No tracked-wallet address or label is in the JSON: paper positions and closed paper trades are published without their leader wallet.
+- **Push races.** The analyst pushes `analysis/` to the same branch, so the publish step rebases and retries a rejected push up to 3 times.
+
+The analyst is a Claude scheduled task (owner's claude.ai account) that runs about 30 minutes after each recap and follows `docs/ANALYST.md`. It writes `analysis/latest.md`, `analysis/<date>/<HHMM>.md`, `analysis/picks.jsonl`, `analysis/scorecard.md`, `analysis/strategy.md` and `analysis/watch.txt`. It is read-only towards production. Its only lever on the paper book is a proposal in `strategy.md`, or a draft pull request at most once a day, for the owner to review.
+
 ## Consensus thresholds without a browser: `consensus-settings` (2026-12-01)
 
 `action=consensus-settings` changes the saved Consensus thresholds through the same validated, versioned save the onchainflow.app owner page uses:
