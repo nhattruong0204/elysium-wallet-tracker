@@ -41,3 +41,4 @@ None yet.
 
 - 2026-12-01: log started with R1 and H1–H8.
 - 2026-12-02 00:00 (UTC+7): `analysis/tools/score.py` written (first run): R1 classification, picks.jsonl lines (idempotent per window), checkpoint scoring, scorecard with Wilson 95% intervals, watch.txt. Markdown-only recaps classify as amber "facts missing" and their lines carry `"source": "md"`; exclude them when testing hypotheses on R1 facts. Windows 2026-12-01/1500 and /1900 logged (no JSON sidecar existed for either); the /2300 recap was missing.
+- 2026-12-02 04:00 (UTC+7): recaps for 2026-12-01/2300 and 2026-12-02/0300 missing; the card-report cron has never fired (only 2 manual dispatches). No window classified, nothing scored; 9 lines from /1900 await their +4 h checkpoint. score.py unchanged.
