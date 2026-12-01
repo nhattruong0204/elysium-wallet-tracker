@@ -1,2 +1,4 @@
-action=wallet-probe
-# card report dry run 3 (read-only) 2026-12-01T10:19Z
+action=consensus-settings
+traders=3
+window=60
+# nonce 1796122659 owner request: 3+ wallets within 60 min

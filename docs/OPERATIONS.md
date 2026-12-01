@@ -574,6 +574,41 @@ Every trade card shows how the wallet has done lately, so a reader can decide in
 - `ALERTS_PERF_BADGES=off` (tracker env) removes it. `alerts.perf_*` in `config.yaml` tunes the window, minimums, snipe seconds and refresh time.
 - The log line `trader ranking: N ranked wallet(s) …` appears whenever the count changes.
 
+## Card recap every 4 hours (2026-12-01)
+
+`.github/workflows/card-report.yml` runs at 00:07, 04:07 … UTC (07:07, 11:07 … Bangkok). It writes one markdown table per 4-hour window to the **`reports` branch**:
+- `reports/latest.md`;
+- `reports/<date>/<HHMM>.md`, named after the window's end in UTC+7;
+- `README.md`, an index, newest first.
+
+The table lists every token that got a delivered Telegram card in the window. Its columns:
+- first card (time and type);
+- market cap at that card, taken from the card's own fill, else the nearest snapshot;
+- ATH: the best level held for three snapshots in a row, never below now;
+- now;
+- tracked wallets still holding, out of those that ever bought or held it;
+- BUY / SELL card counts.
+
+Windows end on the 4-hour mark, so late runs still join up.
+
+How it runs:
+- `scripts/card_report.py` is uploaded and run once in a throwaway tracker container (`docker compose run --no-deps`), with the image's package and config. Its database transactions are read-only.
+- The job log shows only the report's size, never its content.
+- It needs the same `VPS_*` secrets as `deploy`.
+- Actions → card-report → Run workflow takes `hours` and `until` (`boundary`, `now` or an ISO time).
+- For tokens on MONTRA-quoted pools, the report uses only Montra's snapshots, because Agora's snapshots of those pools carry the market cap in MONTRA units.
+
+## Consensus thresholds without a browser: `consensus-settings` (2026-12-01)
+
+`action=consensus-settings` changes the saved Consensus thresholds through the same validated, versioned save the onchainflow.app owner page uses:
+- role `consensus_rw`;
+- pending deliveries are cancelled;
+- a `settings_audit` row is written.
+
+Only `traders=` and `window=` are read (from `deploy/OPS_REQUEST`, or the workflow inputs `consensus_traders` / `consensus_window`); every other saved value is kept. It prints the settings before and after, and no credential.
+
+On 2026-12-01 the saved values were 3 traders in a 30-minute window. The 14-day study in `docs/wiki/Hot-tokens-review-2026-12-01.md` found that launches with 3+ tracked buyers in their first hour had their card double 56% of the time, against 22% with one buyer. The planned change is therefore `traders=3 window=60`. The delivery gate (2+ independent wallets, $10K market cap) is unchanged.
+
 ## Alert thesis: the 🧠 block on buy cards (2026-11-30)
 
 BUY, cluster-buy and new-pool cards carry a short case for and against the token (`agora_tracker/thesis.py`), above the market line and the links. Sells, transfers, splits and paper-book cards never get one.
