@@ -28,7 +28,7 @@ on:
         description: What to do on the VPS
         type: choice
         default: status
-        options: [preflight, deploy, tracker, tracker-rollback, web-hotfix, web-hotfix-rollback, web-hotfix-check, status, logs, discover, dry-run, test-telegram, test-card, ui-smoke, restart, stop, audit, backup, maint, web, web-smoke, web-rollback, loadtest, consensus, consensus-off, consensus-status, consensus-diag, consensus-restart, ui]
+        options: [preflight, deploy, tracker, tracker-rollback, web-hotfix, web-hotfix-rollback, web-hotfix-check, status, logs, discover, dry-run, test-telegram, test-card, ui-smoke, restart, stop, audit, backup, maint, web, web-smoke, web-rollback, loadtest, consensus, consensus-off, consensus-status, consensus-settings, consensus-diag, consensus-restart, ui]
       deploy_dir:
         description: Directory on the VPS (relative to the SSH user's home, or absolute)
         type: string
@@ -37,6 +37,14 @@ on:
         description: Install Docker if missing (only works when VPS_USER is root)
         type: boolean
         default: false
+      consensus_traders:
+        description: consensus-settings only - minimum traders (2, 3, 4, 5, 6, 8, 10); empty keeps it
+        type: string
+        default: ""
+      consensus_window:
+        description: consensus-settings only - window in minutes (10, 15, 30, 60, 120, 240); empty keeps it
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -62,6 +70,8 @@ jobs:
           IN_ACTION: ${{ inputs.action }}
           IN_DIR: ${{ inputs.deploy_dir }}
           IN_INSTALL: ${{ inputs.install_docker }}
+          IN_TRADERS: ${{ inputs.consensus_traders }}
+          IN_WINDOW: ${{ inputs.consensus_window }}
         run: |
           if [ "${{ github.event_name }}" = schedule ]; then
             IN_ACTION=backup; IN_DIR=""; IN_INSTALL=false
@@ -71,15 +81,18 @@ jobs:
             get() { grep -E "^$1=" deploy/OPS_REQUEST | head -1 | cut -d= -f2- | tr -d '[:space:]'; }
             IN_ACTION="$(get action)"; IN_DIR="$(get deploy_dir)"; IN_INSTALL="$(get install_docker)"
             IN_SCOPE="$(get scope)"; IN_STEPS="$(get steps)"; IN_BACKUP_RUN="$(get backup_run)"
+            IN_TRADERS="$(get traders)"; IN_WINDOW="$(get window)"
           fi
           case "$IN_ACTION" in
-            preflight|deploy|tracker|tracker-rollback|web-hotfix|web-hotfix-rollback|web-hotfix-check|status|logs|discover|dry-run|test-telegram|test-card|ui-smoke|restart|stop|audit|backup|maint|web|web-smoke|web-rollback|loadtest|consensus|consensus-off|consensus-status|consensus-diag|consensus-restart|ui) ;;
+            preflight|deploy|tracker|tracker-rollback|web-hotfix|web-hotfix-rollback|web-hotfix-check|status|logs|discover|dry-run|test-telegram|test-card|ui-smoke|restart|stop|audit|backup|maint|web|web-smoke|web-rollback|loadtest|consensus|consensus-off|consensus-status|consensus-settings|consensus-diag|consensus-restart|ui) ;;
             *) echo "invalid action '$IN_ACTION'"; exit 1 ;;
           esac
           [ "$IN_INSTALL" = true ] || IN_INSTALL=false
           case "${IN_SCOPE:-full}" in full|deep) ;; *) echo "invalid scope"; exit 1 ;; esac
           [[ "${IN_STEPS:-}" =~ ^[a-z,-]*$ ]] || { echo "invalid steps"; exit 1; }
           [[ "${IN_BACKUP_RUN:-}" =~ ^[0-9]*$ ]] || { echo "invalid backup_run"; exit 1; }
+          [[ "${IN_TRADERS:-}" =~ ^[0-9]{0,2}$ ]] || { echo "invalid traders"; exit 1; }
+          [[ "${IN_WINDOW:-}" =~ ^[0-9]{0,3}$ ]] || { echo "invalid window"; exit 1; }
           {
             echo "ACTION=$IN_ACTION"
             echo "DIR=${IN_DIR:-elysium-wallet-tracker}"
@@ -87,6 +100,8 @@ jobs:
             echo "AUDIT_SCOPE=${IN_SCOPE:-full}"
             echo "MAINT_STEPS=${IN_STEPS:-}"
             echo "BACKUP_RUN=${IN_BACKUP_RUN:-}"
+            echo "CS_TRADERS=${IN_TRADERS:-}"
+            echo "CS_WINDOW=${IN_WINDOW:-}"
           } >> "$GITHUB_ENV"
 
       - name: Check inputs and secrets
@@ -232,7 +247,7 @@ jobs:
             echo "-----ENCRYPTED AUDIT BEGIN-----"; cat "$RUNNER_TEMP/audit.pem"; echo "-----ENCRYPTED AUDIT END-----"
             exit 0
           fi
-          ssh_ "bash -s -- '$ACTION' '$DIR' '$INSTALL_DOCKER'" < scripts/remote.sh
+          ssh_ "bash -s -- '$ACTION' '$DIR' '$INSTALL_DOCKER' '$CS_TRADERS' '$CS_WINDOW'" < scripts/remote.sh
 
       - name: Store encrypted backup (90 days)
         if: env.ACTION == 'backup' && success()
