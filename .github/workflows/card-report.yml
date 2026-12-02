@@ -14,6 +14,8 @@ name: card-report
 # container with read-only database transactions. The report never reaches this job's (public)
 # log; only its size does. Uses the same VPS_* secrets as the deploy workflow.
 on:
+  push:
+    branches: [analyst-trial]     # TRIAL ONLY: never merge this branch
   workflow_dispatch:
     inputs:
       hours:
@@ -227,7 +229,7 @@ jobs:
         # memory and the last runs of the session, and its code-scored track record; it writes the
         # briefing under analysis/. A failure here never undoes the recap.
         id: analyst
-        if: steps.publish.outputs.stamp != '' && inputs.analyst != false
+        if: steps.publish.outputs.stamp != '' && (github.event_name == 'push' || inputs.analyst != false)
         continue-on-error: true
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || secrets.NTHROPIC_API_KEY }}
