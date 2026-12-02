@@ -85,6 +85,10 @@ KB_PAGES = ("Hot-tokens-review-2026-12-01.md", "Token-theses-2026-11-30.md",
             "Eleos-launch-farm-2026-11-29.md", "Serial-launcher-0x0af5-2026-11-30.md",
             "Launcher-tokens-and-Consensus-replay-2026-11-27.md", "Weekly-review-2026-11-26.md")
 KB_MAX_CHARS = 60_000
+SHARED_SKILLS = ("token-due-diligence",)      # .claude/skills shared by Claude Code and the analyst
+MACRO_URL = ("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,hyperliquid"
+             "&vs_currencies=usd&include_24hr_change=true&include_market_cap=true")
+MACRO_GLOBAL_URL = "https://api.coingecko.com/api/v3/global"
 RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
 MEMORY_TOOL = {"type": "memory_20250818", "name": "memory"}
 VERDICTS = ["focus", "watch", "neutral", "avoid"]
@@ -335,8 +339,48 @@ def digest(doc: dict, notes: dict[str, dict] | None = None) -> str:
     return "\n".join(lines)
 
 
-def system_blocks(kb_text: str) -> list[dict]:
+def load_skills(d: Path | None, names: tuple[str, ...] = SHARED_SKILLS) -> str:
+    """The repository's Claude Code skills that define house methods (one source of truth for
+    interactive sessions and this analyst). Front matter is dropped."""
+    if not d or not d.is_dir():
+        return ""
+    parts = []
+    for n in names:
+        p = d / n / "SKILL.md"
+        if p.is_file():
+            body = re.sub(r"\A---\n.*?\n---\n", "", p.read_text(encoding="utf-8"), count=1, flags=re.S)
+            parts.append(f"<skill name=\"{n}\">\n{body.strip()}\n</skill>")
+    return "\n\n".join(parts)
+
+
+def fetch_macro(timeout: float = 10.0) -> str:
+    """BTC, ETH and HYPE prices and the total crypto market from CoinGecko's public API. Context
+    only: a failure returns "unavailable" and never stops the run."""
+    def get(url: str) -> dict:
+        req = urllib.request.Request(url, headers={"accept": "application/json", "user-agent": "elysium-analyst"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode())
+    out: dict[str, Any] = {}
+    try:
+        px = get(MACRO_URL)
+        for k, sym in (("bitcoin", "BTC"), ("ethereum", "ETH"), ("hyperliquid", "HYPE")):
+            v = px.get(k) or {}
+            if v.get("usd"):
+                out[sym] = {"usd": v["usd"], "chg_24h_pct": round(float(v.get("usd_24h_change") or 0), 2),
+                            "mcap_usd": v.get("usd_market_cap")}
+        g = (get(MACRO_GLOBAL_URL).get("data") or {})
+        if g:
+            out["total_mcap_chg_24h_pct"] = round(float(g.get("market_cap_change_percentage_24h_usd") or 0), 2)
+            out["btc_dominance_pct"] = round(float((g.get("market_cap_percentage") or {}).get("btc") or 0), 1)
+    except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError, TypeError) as e:
+        log.warning("macro context unavailable (%s)", type(e).__name__)
+    return json.dumps(out, separators=(",", ":")) if out else "unavailable"
+
+
+def system_blocks(kb_text: str, skills_text: str = "") -> list[dict]:
     blocks = [{"type": "text", "text": PERSONA}]
+    if skills_text:
+        blocks.append({"type": "text", "text": "House methods (the repository's skills; follow them):\n\n" + skills_text})
     if kb_text:
         blocks.append({"type": "text", "text": "Research notes from the tracker's wiki (background; the rules "
                                                "they derived are hypotheses, not laws):\n\n" + kb_text})
@@ -376,7 +420,7 @@ def gather_events(inbox: Inbox, timers: Timers, calls: list[dict], doc: dict, as
 
 # ------------------------------------------------------------------ prompt
 def current_message(doc: dict, prev: dict | None, mem: MemoryFS, events: list[dict], score_txt: str,
-                    hours: float, run_no: int, token_ids: list[str]) -> str:
+                    hours: float, run_no: int, token_ids: list[str], macro: str = "unavailable") -> str:
     w = doc.get("window") or {}
     data = {"window": w, "hours": hours, "tokens": compact_tokens(doc, prev),
             "watch_only": [{k: x.get(k) for k in ("token", "symbol", "now_usd", "ath_usd", "drawdown_from_ath",
@@ -395,6 +439,7 @@ def current_message(doc: dict, prev: dict | None, mem: MemoryFS, events: list[di
             "</inbox>\n\n"
             f"<token_notes note=\"your files for the tokens in play\">\n{tok_notes or '(none yet)'}\n</token_notes>\n\n"
             f"<track_record computed_by=\"code\">\n{score_txt}\n</track_record>\n\n"
+            f"<macro source=\"CoinGecko, at run time\">\n{macro}\n</macro>\n\n"
             "<window_data note=\"timeline: one entry per alert card; w1, w2 ... are tracked wallets (aliases "
             "valid for this window only); hype rounded; fb1h = tracked buyers in the first hour after launch; "
             "prev_window_now_usd = market cap at the previous recap\">\n"
@@ -722,8 +767,10 @@ def run(args: argparse.Namespace, api_key: str, caller=call_claude, now: datetim
     events = inbox.pending()
     win_toks = [str(t.get("token", "")).lower() for t in doc.get("tokens") or []]
     allowed = set(win_toks) | {str(c.get("token", "")).lower() for c in calls} | set(timers.tokens())
+    dry = bool(getattr(args, "print_context", False))
     mem = MemoryFS(an / "memory", allowed)
-    mem.ensure_defaults()
+    if not dry:
+        mem.ensure_defaults()
     run_no = len(turns) + 1
 
     def persist() -> None:
@@ -734,7 +781,7 @@ def run(args: argparse.Namespace, api_key: str, caller=call_claude, now: datetim
 
     already = any(t.get("window_until") == until for t in turns)
     actionable = [e for e in events if e.get("kind") in ("owner_message", "timer", "call_broken")]
-    if already and not actionable and not args.force:
+    if already and not actionable and not args.force and not dry:
         log.info("window already analysed and nothing new in the inbox")
         res: dict = {"skipped": True}
         if args.consolidate:
@@ -745,13 +792,19 @@ def run(args: argparse.Namespace, api_key: str, caller=call_claude, now: datetim
     _, score_txt = scorecard(calls)
     open_toks = [str(c.get("token")) for c in calls if c.get("status") != "closed"]
     msg = current_message(doc, previous_doc(root, args.stamp), mem, events, score_txt, args.hours, run_no,
-                          win_toks + open_toks + timers.tokens())
+                          win_toks + open_toks + timers.tokens(), "unavailable" if getattr(args, "no_macro", False) else fetch_macro())
     body: dict[str, Any] = {
-        "model": args.model, "max_tokens": args.max_tokens, "system": system_blocks(load_kb(Path(args.kb) if args.kb else None)),
+        "model": args.model, "max_tokens": args.max_tokens,
+        "system": system_blocks(load_kb(Path(args.kb) if args.kb else None),
+                                load_skills(Path(args.skills) if getattr(args, "skills", None) else None)),
         "messages": history_messages(turns, args.history) + [
             {"role": "user", "content": [{"type": "text", "text": msg, "cache_control": {"type": "ephemeral"}}]}],
         "tools": [MEMORY_TOOL],
         "output_config": {"effort": args.effort, "format": {"type": "json_schema", "schema": SCHEMA}}}
+    if dry:                               # dry view for interactive sessions: nothing is sent or written
+        print("\n\n".join(b["text"] for b in body["system"]))
+        print("\n=== USER ===\n" + msg)
+        return {"printed": True}
     log.info("run #%d: %s, effort %s; %d tokens in the window, %d inbox events, %d replayed runs, %d calls on record",
              run_no, args.model, args.effort, len(win_toks), len(events), len(body["messages"]) // 2, len(calls))
     try:
@@ -819,9 +872,13 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--report-json", required=True)
     ap.add_argument("--report-md", help="unused; kept for the workflow's call shape")
-    ap.add_argument("--stamp", required=True, help="window end, UTC+7: YYYY-MM-DD/HHMM")
+    ap.add_argument("--stamp", help="window end, UTC+7: YYYY-MM-DD/HHMM (default: from the JSON)")
     ap.add_argument("--root", default=".", help="checkout of the reports branch")
     ap.add_argument("--kb", help="directory with the wiki pages")
+    ap.add_argument("--skills", help="the repository's .claude/skills directory (house methods)")
+    ap.add_argument("--no-macro", action="store_true", help="skip the CoinGecko market context")
+    ap.add_argument("--print-context", action="store_true",
+                    help="print the prompt this run would send, without calling the API or writing anything")
     ap.add_argument("--hours", type=float, default=4.0)
     ap.add_argument("--model", default=os.environ.get("ANALYST_MODEL") or MODEL)
     ap.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
@@ -837,10 +894,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--force", action="store_true", help="analyse a window again")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}/\d{4}", args.stamp):
+    if not args.stamp:
+        try:
+            until = parse_iso(json.loads(Path(args.report_json).read_text(encoding="utf-8"))["window"]["until"])
+            args.stamp = until.astimezone(LOCAL).strftime("%Y-%m-%d/%H%M") if until else ""
+        except (OSError, ValueError, KeyError, TypeError):
+            args.stamp = ""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}/\d{4}", args.stamp or ""):
         ap.error("--stamp must be YYYY-MM-DD/HHMM")
     key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not key:
+    if not key and not args.print_context:
         log.error("ANTHROPIC_API_KEY is not set")
         return 2
     try:

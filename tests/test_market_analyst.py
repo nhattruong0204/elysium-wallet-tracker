@@ -82,7 +82,11 @@ def args_for(tmp: Path, doc: dict, stamp: str, **kw) -> argparse.Namespace:
     kb = tmp / "kb"
     kb.mkdir(exist_ok=True)
     (kb / "Hot-tokens-review-2026-12-01.md").write_text(f"Farm pattern study; wallet {WALLET}.")
+    sk = tmp / "skills" / "token-due-diligence"
+    sk.mkdir(parents=True, exist_ok=True)
+    (sk / "SKILL.md").write_text("---\nname: token-due-diligence\ndescription: x\n---\n# House method\nfb1h first.\n")
     base = dict(report_json=str(p), report_md=None, stamp=stamp, root=str(tmp / "repo"), kb=str(kb), hours=4.0,
+                skills=str(tmp / "skills"), no_macro=True, print_context=False,
                 model="claude-sonnet-5-5", effort="medium", history=2, max_tokens=24_000, ask="", run_id="1",
                 consolidate=False, auto_consolidate=True, tg_out=str(tmp / "tg.json"),
                 report_url="https://github.com/r", index_url="https://github.com/i", force=False)
@@ -112,6 +116,8 @@ def test_baseline_run_uses_the_memory_tool_and_writes_durable_state(tmp_path):
     assert body["tools"] == [{"type": "memory_20250818", "name": "memory"}]
     assert body["output_config"] == {"effort": "medium", "format": {"type": "json_schema", "schema": ma.SCHEMA}}
     assert body["system"][-1]["cache_control"] == {"type": "ephemeral"}
+    skills = next(b["text"] for b in body["system"] if b["text"].startswith("House methods"))
+    assert '<skill name="token-due-diligence">' in skills and "fb1h first." in skills and "description:" not in skills
     user = body["messages"][-1]["content"][0]
     assert user["cache_control"] == {"type": "ephemeral"} and len(body["messages"]) == 1
     assert "Standing instructions from Truong" in user["text"] and '"kind":"window"' in user["text"]
@@ -312,3 +318,49 @@ def test_card_events_are_anonymised():
     assert ev == {"t": "10:05", "card": "BUY", "w": "w1", "hype": 12.0, "rank": "top10",
                   "win_rate_30d": 0.75, "closes_30d": 4, "perf_rank": "2/40", "notes": ["from 0x…"]}
     assert cr.card_event(when, "SELL", {"wallet": "0x" + "88" * 20}, alias)["w"] == "w2"
+
+
+def test_print_context_sends_and_writes_nothing(tmp_path, capsys):
+    a = args_for(tmp_path, window("2026-12-02T04:00:00+00:00", 60_000), "2026-12-02/1100", print_context=True)
+    assert ma.run(a, "", Fake(), now=T0) == {"printed": True}
+    out = capsys.readouterr().out
+    assert "House methods" in out and "=== USER ===" in out and '"kind":"window"' in out
+    assert not (an(tmp_path)).exists()                                   # no memory defaults, no inbox
+
+
+def test_stamp_defaults_from_the_window(tmp_path, monkeypatch, capsys):
+    p = tmp_path / "w.json"
+    p.write_text(json.dumps(window("2026-12-02T04:00:00+00:00", 60_000)))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert ma.main(["--report-json", str(p), "--root", str(tmp_path / "r"), "--no-macro", "--print-context"]) == 0
+    assert "Window 2026-12-02T00:00:00+00:00 to 2026-12-02T04:00:00+00:00" in capsys.readouterr().out
+
+
+def test_macro_context(monkeypatch):
+    class R:
+        def __init__(self, d):
+            self.d = d
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps(self.d).encode()
+
+    def fake_urlopen(req, timeout=10.0):
+        if "global" in req.full_url:
+            return R({"data": {"market_cap_change_percentage_24h_usd": -2.345, "market_cap_percentage": {"btc": 57.12}}})
+        return R({"bitcoin": {"usd": 91000, "usd_24h_change": 1.234, "usd_market_cap": 1.8e12},
+                  "hyperliquid": {"usd": 40.5, "usd_24h_change": -5.55}})
+    monkeypatch.setattr(ma.urllib.request, "urlopen", fake_urlopen)
+    m = json.loads(ma.fetch_macro())
+    assert m["BTC"]["chg_24h_pct"] == 1.23 and m["HYPE"]["usd"] == 40.5 and "ETH" not in m
+    assert m["total_mcap_chg_24h_pct"] == -2.35 and m["btc_dominance_pct"] == 57.1
+
+    def down(req, timeout=10.0):
+        raise ma.urllib.error.URLError("offline")
+    monkeypatch.setattr(ma.urllib.request, "urlopen", down)
+    assert ma.fetch_macro() == "unavailable"

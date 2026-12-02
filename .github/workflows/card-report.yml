@@ -150,6 +150,7 @@ jobs:
           # needed after the branch switch
           cp scripts/card_report_tg.py scripts/market_analyst.py scripts/analyst_memory.py "$RUNNER_TEMP/"
           mkdir -p "$RUNNER_TEMP/kb" && cp docs/wiki/*.md "$RUNNER_TEMP/kb/"
+          cp -r .claude/skills "$RUNNER_TEMP/skills"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git fetch -q --depth=1 origin reports 2>/dev/null; then
@@ -237,7 +238,7 @@ jobs:
           git fetch -q origin reports && git rebase -q FETCH_HEAD 2>/dev/null || true
           rc=0
           python3 "$RUNNER_TEMP/market_analyst.py" --report-json "$RUNNER_TEMP/report.json" \
-            --stamp "$STAMP" --hours "$HOURS" --root . --kb "$RUNNER_TEMP/kb" --effort "$EFFORT" \
+            --stamp "$STAMP" --hours "$HOURS" --root . --kb "$RUNNER_TEMP/kb" --skills "$RUNNER_TEMP/skills" --effort "$EFFORT" \
             ${CONSOLIDATE:+--consolidate} --tg-out "$RUNNER_TEMP/analyst_tg.json" \
             --report-url "$report" --index-url "$index" > "$RUNNER_TEMP/analyst.out" || rc=$?
           cat "$RUNNER_TEMP/analyst.out"

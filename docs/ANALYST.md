@@ -80,9 +80,16 @@ Claude never sees the API key. The workflow, not the model, writes the briefing,
 
 Claude decides whether the run deserves a Telegram ping. The rule is to start quiet: ping only when something actionable changed against `reported.md`. An `ask` always pings. Every decision and its reason is logged in `session/outbox.jsonl`, and `reported.md` records what was said.
 
+## Shared with Claude Code sessions
+
+- **One house method.** `.claude/skills/token-due-diligence/SKILL.md` is loaded into the analyst's system prompt, and Claude Code sessions in this repository use the same file. Change how tokens are judged there, once. The other project skills are listed in `CLAUDE.md`.
+- **Macro context.** BTC, ETH and HYPE price, 24 h change, total market change and BTC dominance come from CoinGecko's public API at run time. A failure is logged and the run continues without them. Turn it off with `--no-macro`.
+- **Dry view.** `--print-context` prints the exact prompt a run would send, without calling the API or writing anything. The `market-briefing` skill uses it to brief interactively between workflow runs.
+- **Second opinion.** `.claude/agents/token-skeptic.md` is a subagent that argues the bear case against a paper-focus call in a Claude Code session.
+
 ## What Claude sees each run
 
-Owner instructions, memory index, the report log, the inbox, token notes, the code-scored track record, the research wiki (the hot-tokens study, theses, Eleos farm, serial launcher, replay, weekly review), and the window. Per token the window holds:
+Owner instructions, memory index, the report log, the inbox, token notes, the code-scored track record, the macro snapshot, the house method (skill), the research wiki (the hot-tokens study, theses, Eleos farm, serial launcher, replay, weekly review), and the window. Per token the window holds:
 - a timeline of every card: wallets as per-window aliases `w1`, `w2`…, 5-minute times, 2-significant-figure HYPE, leaderboard bucket and 30-day win rate;
 - market caps (at the card, at the window's start, now, at the previous recap) and ATH;
 - first-hour tracked buyers, tracked flows and holders;

@@ -95,8 +95,7 @@ class MemoryFS:
 
     def __init__(self, base: Path, allowed_addrs: set[str] | None = None):
         self.base = base
-        base.mkdir(parents=True, exist_ok=True)
-        self.base_r = base.resolve()
+        self.base_r = base.resolve()            # created on first write (a dry run writes nothing)
         self.allowed = {a.lower() for a in (allowed_addrs or set())}
         self.changed: set[str] = set()
         self.ops: list[str] = []
@@ -135,7 +134,8 @@ class MemoryFS:
         if len(new_text) > MAX_FILE_CHARS:
             raise MemoryError_(f"Error: a memory file may hold at most {MAX_FILE_CHARS} characters "
                                f"({len(new_text)} given). Condense it or split it.")
-        others = sum(f.stat().st_size for f in self.base.rglob("*") if f.is_file() and f != p)
+        others = sum(f.stat().st_size for f in self.base.rglob("*") if f.is_file() and f != p) \
+            if self.base.exists() else 0
         if others + len(new_text) > MAX_TOTAL_CHARS:
             raise MemoryError_("Error: memory is full. Delete or condense stale notes first.")
 
@@ -273,6 +273,7 @@ class MemoryFS:
         return p.read_text(encoding="utf-8") if p.is_file() else ""
 
     def ensure_defaults(self) -> None:
+        self.base.mkdir(parents=True, exist_ok=True)
         if not (self.base / "instructions.md").exists():
             (self.base / "instructions.md").write_text(DEFAULT_INSTRUCTIONS, encoding="utf-8")
         if not (self.base / "index.md").exists():
