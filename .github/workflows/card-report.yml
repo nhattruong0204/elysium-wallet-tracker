@@ -240,8 +240,14 @@ jobs:
           python3 "$RUNNER_TEMP/market_analyst.py" --report-json "$RUNNER_TEMP/report.json" \
             --stamp "$STAMP" --hours "$HOURS" --root . --kb "$RUNNER_TEMP/kb" --skills "$RUNNER_TEMP/skills" --effort "$EFFORT" \
             ${CONSOLIDATE:+--consolidate} --tg-out "$RUNNER_TEMP/analyst_tg.json" \
-            --report-url "$report" --index-url "$index" > "$RUNNER_TEMP/analyst.out" || rc=$?
+            --report-url "$report" --index-url "$index" > "$RUNNER_TEMP/analyst.out" \
+            2> >(tee "$RUNNER_TEMP/analyst.err" >&2) || rc=$?
           cat "$RUNNER_TEMP/analyst.out"
+          # The step continues on error, so surface a failure as an annotation on the run's page.
+          if [ "$rc" != 0 ]; then
+            echo "::error title=AI analyst failed::$(grep -m1 -E 'ERROR' "$RUNNER_TEMP/analyst.err" | cut -c1-240)"
+          fi
+          { echo "### AI analyst"; echo; echo '```'; grep -E 'INFO|WARNING|ERROR' "$RUNNER_TEMP/analyst.err" | cut -c1-240; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           # Commit whatever durable state the run left, even after a failure: pending inbox events
           # (the owner's message included) and memory writes carry over to the next run.
           git add analysis
