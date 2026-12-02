@@ -1,0 +1,2 @@
+{"id":"window:2026-12-02T12:00:00+00:00","kind":"window","at":"2026-12-02T13:16:27+00:00","status":"pending","data":{"since":"2026-12-02T08:00:00+00:00","until":"2026-12-02T12:00:00+00:00","tokens":40,"new_launches":2}}
+{"id":"paper:53","kind":"paper_closed","at":"2026-12-02T13:16:27+00:00","status":"pending","data":{"token":"0xd662d66ec991a3eae4ecbda34327264c53d4cf38","symbol":"CHAMELEON","pnl":-1.38387,"ret":-0.188795,"reason":"leader sold","closed_at":1796203533.7711875}}
