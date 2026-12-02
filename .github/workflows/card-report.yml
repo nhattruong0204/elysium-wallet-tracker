@@ -4,16 +4,16 @@ name: card-report
 # (first card, market cap at the card, ATH, now, tracked wallets still holding), committed to
 # the `reports` branch: reports/latest.md, reports/<date>/<HHMM>.md and an index in README.md.
 # Next to each recap, reports/<date>/<HHMM>.json (and latest.json) carries the same tokens with
-# flow, launch-funding, Montra card and paper-book fields for the 4-hourly market analyst, which
-# writes under analysis/ on the same branch.
+# flow, launch-funding, Montra card, card-timeline and paper-book fields.
+#
+# Then the AI analyst (scripts/market_analyst.py) sends that window to Claude through the API and
+# writes the briefing, its track record and its session memory under analysis/ on the same branch
+# (docs/ANALYST.md). Run on demand only: Actions > card-report > Run workflow.
 #
 # Read-only on the VPS: scripts/card_report.py is uploaded and run once in a throwaway tracker
 # container with read-only database transactions. The report never reaches this job's (public)
 # log; only its size does. Uses the same VPS_* secrets as the deploy workflow.
 on:
-  schedule:
-    # 00:07, 04:07 ... UTC (07:07, 11:07 ... Bangkok). The window ends on the 4-hour mark before.
-    - cron: "7 */4 * * *"
   workflow_dispatch:
     inputs:
       hours:
@@ -24,6 +24,15 @@ on:
         description: Window end - boundary (last 4-hour mark, UTC), now, or an ISO time
         type: string
         default: boundary
+      analyst:
+        description: Run the AI market analyst (Claude) after the recap
+        type: boolean
+        default: true
+      effort:
+        description: Analyst thinking effort
+        type: choice
+        options: [medium, low, high]
+        default: medium
 
 permissions:
   contents: write          # push to the reports branch only
@@ -35,7 +44,7 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       VPS_HOST: ${{ secrets.VPS_HOST }}
       VPS_USER: ${{ secrets.VPS_USER }}
@@ -130,7 +139,9 @@ jobs:
       - name: Publish to the reports branch
         id: publish
         run: |
-          cp scripts/card_report_tg.py "$RUNNER_TEMP/"     # needed after the branch switch
+          # needed after the branch switch
+          cp scripts/card_report_tg.py scripts/market_analyst.py "$RUNNER_TEMP/"
+          mkdir -p "$RUNNER_TEMP/kb" && cp docs/wiki/*.md "$RUNNER_TEMP/kb/"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git fetch -q --depth=1 origin reports 2>/dev/null; then
@@ -141,6 +152,8 @@ jobs:
           # Name the file after the window's end, in Bangkok time.
           stamp=$(sed -n 's/^<!-- window-end \([0-9-]*\/[0-9]*\) -->$/\1/p' "$RUNNER_TEMP/report.md")
           [[ "$stamp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{4}$ ]] || { echo "no window marker"; exit 1; }
+          echo "STAMP=$stamp" >> "$GITHUB_ENV"
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
           mkdir -p "reports/$(dirname "$stamp")"
           cp "$RUNNER_TEMP/report.md" "reports/$stamp.md"
           cp "$RUNNER_TEMP/report.md" reports/latest.md
@@ -154,7 +167,7 @@ jobs:
             echo "Every token that got a Telegram card, in 4-hour windows (UTC+7). Newest first; [latest](reports/latest.md)."
             echo
             if [ -f analysis/latest.md ]; then
-              echo "Market analysis after each recap: [latest](analysis/latest.md) · [pick scorecard](analysis/scorecard.md) · [paper strategy log](analysis/strategy.md)."
+              echo "AI market briefing: [latest](analysis/latest.md) · [track record](analysis/scorecard.md) · [analyst memory](analysis/session/memory.md)."
               echo
             fi
             find reports -mindepth 2 -name '*.md' | sort -r | head -180 | while read -r f; do
@@ -171,7 +184,6 @@ jobs:
             sleep $((i * 5)); git fetch -q origin reports && git rebase -q FETCH_HEAD
           done
           echo "published reports/$stamp.md"
-          echo "STAMP=$stamp" >> "$GITHUB_ENV"
           echo "published=1" >> "$GITHUB_OUTPUT"
 
       - name: Send the recap to the Consensus group
@@ -192,4 +204,55 @@ jobs:
           code=$(curl -sS -o "$RUNNER_TEMP/tg.json" -w '%{http_code}' -H 'content-type: application/json' \
             --data @"$RUNNER_TEMP/msg.json" "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" || echo 000)
           echo "telegram: HTTP $code $(jq -r '.description // "sent"' "$RUNNER_TEMP/tg.json" 2>/dev/null)"
+          [ "$code" = 200 ]
+
+      - name: AI market analyst (Claude)
+        # Claude reads the window (cards, flows, launch setup, paper book), the wiki research, its own
+        # memory and the last runs of the session, and its code-scored track record; it writes the
+        # briefing under analysis/. A failure here never undoes the recap.
+        id: analyst
+        if: steps.publish.outputs.stamp != '' && inputs.analyst != false
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || secrets.NTHROPIC_API_KEY }}
+          EFFORT: ${{ inputs.effort || 'medium' }}
+          ANALYST_MODEL: ${{ vars.ANALYST_MODEL }}
+        run: |
+          [ -n "$ANTHROPIC_API_KEY" ] || { echo "ANTHROPIC_API_KEY secret not set; skipping the analyst"; exit 0; }
+          [ -f "$RUNNER_TEMP/report.json" ] || { echo "no JSON sidecar this run; skipping the analyst"; exit 0; }
+          [[ "$EFFORT" =~ ^(low|medium|high)$ ]] || { echo "invalid effort"; exit 1; }
+          umask 077
+          report="https://github.com/$GITHUB_REPOSITORY/blob/reports/analysis/$STAMP.md"
+          index="https://github.com/$GITHUB_REPOSITORY/tree/reports"
+          git fetch -q origin reports && git rebase -q FETCH_HEAD 2>/dev/null || true
+          python3 "$RUNNER_TEMP/market_analyst.py" --report-json "$RUNNER_TEMP/report.json" \
+            --report-md "$RUNNER_TEMP/report.md" --stamp "$STAMP" --hours "$HOURS" --root . \
+            --kb "$RUNNER_TEMP/kb" --effort "$EFFORT" --tg-out "$RUNNER_TEMP/analyst_tg.json" \
+            --report-url "$report" --index-url "$index" > "$RUNNER_TEMP/analyst.out"
+          cat "$RUNNER_TEMP/analyst.out"
+          if grep -q '"skipped": true' "$RUNNER_TEMP/analyst.out"; then exit 0; fi
+          git add analysis
+          if git diff --cached --quiet; then echo "analyst wrote nothing"; exit 0; fi
+          git commit -q -m "AI briefing $STAMP (UTC+7)"
+          for i in 1 2 3; do
+            git push -q origin HEAD:reports && break
+            [ "$i" = 3 ] && { echo "push failed"; exit 1; }
+            sleep $((i * 5)); git fetch -q origin reports && git rebase -q FETCH_HEAD
+          done
+          echo "published analysis/$STAMP.md"
+          echo "done=1" >> "$GITHUB_OUTPUT"
+
+      - name: Send the briefing to the Consensus group
+        if: steps.analyst.outputs.done == '1'
+        continue-on-error: true
+        env:
+          TG_TOKEN: ${{ secrets.CONSENSUS_TG_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.CONSENSUS_TG_CHAT_ID }}
+        run: |
+          [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ] || { echo "Consensus bot secrets not set; skipping"; exit 0; }
+          umask 077
+          jq --arg chat "$TG_CHAT" '. + {chat_id: $chat}' "$RUNNER_TEMP/analyst_tg.json" > "$RUNNER_TEMP/amsg.json"
+          code=$(curl -sS -o "$RUNNER_TEMP/atg.json" -w '%{http_code}' -H 'content-type: application/json' \
+            --data @"$RUNNER_TEMP/amsg.json" "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" || echo 000)
+          echo "telegram: HTTP $code $(jq -r '.description // "sent"' "$RUNNER_TEMP/atg.json" 2>/dev/null)"
           [ "$code" = 200 ]
