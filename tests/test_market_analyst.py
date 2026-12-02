@@ -183,6 +183,7 @@ def test_card_events_are_anonymised():
     pytest.importorskip("sqlalchemy")
     spec2 = importlib.util.spec_from_file_location("card_report_ev", SCRIPT.parent / "card_report.py")
     cr = importlib.util.module_from_spec(spec2)
+    sys.modules["card_report_ev"] = cr          # dataclasses look their module up here
     spec2.loader.exec_module(cr)
     alias: dict[str, str] = {}
     when = datetime(2026, 12, 2, 3, 7, 41, tzinfo=timezone.utc)
