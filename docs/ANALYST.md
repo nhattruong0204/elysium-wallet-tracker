@@ -1,59 +1,112 @@
 # AI market analyst (card-report workflow)
 
-On demand, after each card recap, Claude reads the window and briefs the owner like a trading partner: how the market moved, a verdict on every coin that got a card, what deserves attention (paper focus) and what to avoid, and how its own earlier calls did.
+On demand, after each card recap, Claude Sonnet 5.5 reads the window and briefs the owner like a trading partner:
+- how the market moved;
+- a verdict on every coin that got a card;
+- what deserves attention (paper focus) and what to avoid;
+- how its earlier calls did;
+- a reply to anything the owner asked.
 
 **Run it:** Actions › card-report › Run workflow.
 
 | Input | Meaning |
 |---|---|
-| `hours` | Window length (default 4) |
-| `until` | Window end: `boundary` (last 4-hour mark), `now`, or an ISO time |
+| `hours`, `until` | The window (default: the 4 hours to the last 4-hour mark) |
 | `analyst` | Run Claude after the recap (default on) |
-| `effort` | Thinking effort: `medium` (default), `low` or `high` |
+| `effort` | Thinking effort: `medium` (default), `low`, `high` |
+| `ask` | A message to the analyst: it answers in the briefing and always pings Telegram |
+| `consolidate` | Also run a memory consolidation pass (automatic every 8 runs) |
 
-There is no schedule: GitHub's cron ran 5–13 hours late in this repository and skipped every 4-hour slot of the card recap, so runs are started by hand.
+## Design: an always-on agent that is woken by hand
 
-## What Claude sees
+The design follows Anthropic's [Building always-on agents](https://claude.com/blog/building-always-on-agents). The agent sleeps between runs. A run wakes on events, does the work, writes durable state and goes back to sleep. Here the "worker" is the workflow, and the durable store is the `reports` branch, so git also keeps the history.
 
-- **The window (`reports/<date>/<HHMM>.json`).** Per token:
-  - cards by type, and a **timeline of every card**. Wallets appear as per-window aliases `w1`, `w2` …; times are rounded to 5 minutes; HYPE size has 2 significant figures; the wallet's leaderboard bucket and 30-day win rate are included.
-  - market cap at the card, at the window's start, now, and at the previous recap; ATH and drawdown.
-  - tracked buyers in the first hour; tracked flows in the window; tracked wallets still holding.
-  - launch funding: timing and counts, no addresses.
-  - Montra's fee recipient, anti-snipe, holders, links and description.
-  - The window also carries the **paper book**.
-- **Research.** The wiki pages from `docs/wiki/` (hot-tokens study, token theses, Eleos farm, serial launcher, launcher replay, weekly review), with wallet addresses cut to 4 hex digits.
-- **Its session** (on the `reports` branch, under `analysis/session/`):
-  - `memory.md`: its own notebook, rewritten by Claude at the end of every run, at most about 1,500 words. It holds open theses, launchers and setups that recur, narratives, the regime, lessons from its scored calls, and what to check next.
-  - `turns.jsonl`: the conversation. The last 6 runs are replayed verbatim (a short digest of each window, then Claude's full answer), so every run continues the same session.
-  - `calls.jsonl` and the scorecard: every focus and avoid call with the market cap at its window. Code scores each call at +4 h, +24 h and +72 h (`watch.txt` keeps open calls priced even without cards).
+The `card-report` concurrency group allows only one run at a time, the article's single worker per inbox.
 
-**Why not one endless chat.** The Messages API is stateless. Replaying every past run would grow each request by roughly 20–30K tokens per run: cost and latency would climb run after run until the context window ran out, and quality drops long before that. Recent runs verbatim, plus a memory Claude curates and a track record computed by code, keeps every request bounded (about 40–80K input tokens) while nothing that matters is lost.
+| Primitive | Here |
+|---|---|
+| **Event inbox** | `analysis/session/inbox.jsonl` (details below). |
+| **Timers** | `analysis/session/timers.jsonl` (details below). |
+| **Memory** | `analysis/memory/`, exposed to Claude as `/memories` through the Messages API memory tool (`memory_20250818`). |
+| **Permissions** | Claude's only tool is memory (details below). |
+| **Outbox** | Claude decides whether a run is worth a Telegram ping (details below). |
 
-The first run has no memory and no record: it is the baseline.
+### Event inbox
 
-## What it writes (`reports` branch)
+Every run pushes its events into the inbox, deduplicated by id:
+- the window;
+- the owner's `ask`;
+- due timers;
+- calls that reached +4/+24/+72 h;
+- calls that broke (focus −35% or dead, avoid +50%);
+- paper trades closed in the window.
+
+All pending events are batched into one run. They are marked done only after the run succeeds; after a failure the workflow still commits the inbox, so nothing is lost. A window that was already analysed is skipped unless the inbox holds something actionable: an owner message, a timer or a broken call.
+
+### Timers
+
+Claude sets its own follow-ups, for example "re-check ALPHA in 12 h, 1 to 168 h ahead", at most 12 at a time. No clock process runs between runs: each run acts as the scheduler and turns due timers into inbox events. Timer tokens stay priced through `watch.txt`.
+
+### Memory
+
+The rule: store only what cannot be looked up again (judgments, theses, patterns, lessons). Prices, cards and scores stay in the data and the scorecard.
+
+| File | Owner | Loaded |
+|---|---|---|
+| `instructions.md` | **you** (edit it on GitHub); read-only for Claude | every run |
+| `reported.md` | code: what was already said, newest first; read-only | every run |
+| `index.md` | Claude: one line per note | every run |
+| `notes/*.md` | Claude: regime, launchers, narratives, lessons … | on demand (`view`) |
+| `tokens/<address>.md` | Claude: thesis and history per token | preloaded for the tokens in play |
+
+**Consolidation ("dreaming").** Every 8 runs, or when asked, a separate pass reviews all notes, the last 20 runs and the full scorecard. It merges and rewrites notes, writes evidence-backed lessons, and retires dead token files. The result goes to `session/consolidations.jsonl`.
+
+**Expiry.** Token files nobody wrote to for 21 days are dropped (`session/touch.json`).
+
+**Context.** The last 2 runs are replayed verbatim. Older context lives in memory and `reported.md`, which keeps every request bounded. The fixed prefix (persona and research) and the run's main message carry cache breakpoints, so the memory-tool rounds of a run hit the prompt cache.
+
+### Permissions
+
+Claude's only tool is memory, and it is confined:
+- paths must stay under `/memories`: no traversal or encoded paths;
+- `.md` and `.txt` files only;
+- read-only files;
+- at most 8,000 characters per file and 250,000 in all;
+- any 0x address that is not a known token becomes `[address]`.
+
+Claude never sees the API key. The workflow, not the model, writes the briefing, scorecard, inbox, timers and outbox. Each run is bounded to 12 tool rounds and a 900K-token input budget. At the limit it must answer, with tools disabled.
+
+### Outbox
+
+Claude decides whether the run deserves a Telegram ping. The rule is to start quiet: ping only when something actionable changed against `reported.md`. An `ask` always pings. Every decision and its reason is logged in `session/outbox.jsonl`, and `reported.md` records what was said.
+
+## What Claude sees each run
+
+Owner instructions, memory index, the report log, the inbox, token notes, the code-scored track record, the research wiki (the hot-tokens study, theses, Eleos farm, serial launcher, replay, weekly review), and the window. Per token the window holds:
+- a timeline of every card: wallets as per-window aliases `w1`, `w2`…, 5-minute times, 2-significant-figure HYPE, leaderboard bucket and 30-day win rate;
+- market caps (at the card, at the window's start, now, at the previous recap) and ATH;
+- first-hour tracked buyers, tracked flows and holders;
+- launch timing and counts, with no addresses;
+- Montra's setup.
+
+The window also carries the paper book.
+
+## Output (`reports` branch)
 
 | File | Content |
 |---|---|
-| `analysis/<date>/<HHMM>.md`, `analysis/latest.md` | The briefing |
-| `analysis/scorecard.md` | Track record by stance and checkpoint, and every call |
-| `analysis/session/*` | Memory, turns, calls |
-| `analysis/watch.txt` | Open calls, read by the next recap |
+| `analysis/<date>/<HHMM>.md`, `analysis/latest.md` | the briefing |
+| `analysis/scorecard.md` | every call, scored at +4/+24/+72 h |
+| `analysis/memory/` | the memory above |
+| `analysis/session/` | inbox, timers, calls, turns, outbox, consolidations, touch |
+| `analysis/watch.txt` | open calls and timer tokens, priced by the next recap |
 
-A short Telegram summary goes to the Consensus group, with a button to the briefing.
+## Model, cost and failure handling
 
-## Model and cost
-
-- **Model:** `claude-sonnet-5-5` (override with the repository variable `ANALYST_MODEL`).
-- **Request:** `output_config.effort` and a JSON-schema answer through structured outputs. If structured outputs are refused, the request falls back to a plain JSON answer.
-- **Tokens:** each run is one request, typically 40–80K tokens in and 5–15K out (thinking included). The briefing's footer shows the exact usage.
-- **Cache:** runs are hours apart, so prompt caching would not hit and is not used.
-
-## Safety
-
-- **Key.** `ANTHROPIC_API_KEY` (or `NTHROPIC_API_KEY`) is read from repository secrets and never printed. The job log shows counts and token usage only. Set a spend limit on the key in the Claude Console.
-- **Public branch.** The prompt carries no tracked-wallet address, and timeline sizes and times are coarsened. Any 0x address in Claude's answer that is not a token of the window is replaced with `[address]` before anything is written.
-- **Answers are data.** They are checked against the schema; notes and calls for tokens outside the window are dropped, with at most 8 calls. Token descriptions are marked as untrusted. A cut-off or unusable answer writes nothing.
-- **Failures.** Rate limits, overload and network errors are retried with backoff (4 attempts). If the analyst fails, the recap is already published and its Telegram message already sent.
-- **Paper only.** The analyst gives no advice to trade real money; it has no tools, keys or write access of its own. The workflow writes its answer.
+- **Model.** `claude-sonnet-5-5` (repository variable `ANALYST_MODEL` overrides it), with `output_config.effort` and a JSON-schema answer.
+- **Fallbacks.** If structured outputs or the memory tool are refused, the run falls back to plain JSON and to running without tools.
+- **Retries.** Rate limits, overload and network errors are retried with backoff.
+- **Unusable answers.** A cut-off or unusable answer writes no briefing.
+- **Cost.** Each run is typically 1–6 requests: memory rounds plus the answer. Most input after the first request is a cache read. The briefing's footer shows the run's tokens. Set a spend limit on the key in the Claude Console.
+- **Key.** `ANTHROPIC_API_KEY` (or `NTHROPIC_API_KEY`) is read from repository secrets and never printed. The job log shows counts and token usage only.
+- **Paper only.** No advice to trade real money; the model has no keys and no write access beyond its memory.

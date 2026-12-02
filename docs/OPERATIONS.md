@@ -617,7 +617,7 @@ How it runs:
 
 Each run publishes `reports/<date>/<HHMM>.json` next to the markdown. It holds the tokens with flows, launch funding, Montra's setup, an anonymised timeline of every card, and the paper book. The workflow passes `analysis/watch.txt` (the analyst's open calls, up to 120) as `--watch`, so those tokens stay priced in windows where they got no card.
 
-After the recap, the **AI analyst** step sends the window to Claude (`claude-sonnet-5-5`) and publishes the briefing, the scorecard and the session memory under `analysis/`. Then the Consensus bot posts a summary. Details: `docs/ANALYST.md`.
+After the recap, the **AI analyst** step wakes Claude (`claude-sonnet-5-5`). It follows the always-on agent pattern: an event inbox, self-set timers, a memory directory behind the Messages API memory tool, consolidation every 8 runs, and a Telegram ping only when it is worth one. It publishes the briefing, the scorecard and its state under `analysis/`. An `ask` input sends it a message. Details: `docs/ANALYST.md`.
 
 - **Manual only.** The workflow has no schedule. GitHub's cron skipped every 4-hour slot here: the daily backup cron also ran 5–13 h late. Start it from Actions › card-report › Run workflow.
 - **The key.** It needs the `ANTHROPIC_API_KEY` repository secret (`NTHROPIC_API_KEY` is accepted too). Without it, the step is skipped.
