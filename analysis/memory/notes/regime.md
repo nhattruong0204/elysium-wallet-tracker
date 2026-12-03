@@ -1,8 +1,8 @@
-# Regime / baseline (run #1, window 12-02 20:00 to 12-03 00:00)
-- Baseline run, no track record. HYPE $63.9 (-4% 24h), BTC flat. Total mcap -3%.
-- Established Montra tokens bleeding: most carded names 50-90% below ATH; MONTRA itself -51% from ATH, -24% vs prev recap.
-- New launches (Montra/Ascend) in window: nearly all dead within 1-2h of the card; tracked wallets (w3, w1, w9, w11, w12 clique) scalp in/out in minutes: cards on new tokens are exit-liquidity risk.
-- Paper book: 56 trades, 21W/35L, realized -41 on 100 bankroll; 3 stop-losses closed this window (LiquidV, ELEV, UNSEEN). Daily loss limit skips 145 signals.
-- w11/w12 repeat same-size buys (0.6-0.9 HYPE pairs) = one operator, low rank (44/47).
-- w1 (rank 2/47) sold UNSEEN full (+542%) and trickle-sells ICE 1% bags; exiting big caps while buying tiny Ascend launches.
-- Lesson to test: tracked-buy cards on <$20K launches lose quickly; no focus calls this run.
+# Regime (run #1 baseline 12-03 00:00; run #2 window 12-02 16:00 to 12-03 16:00)
+- Run1: HYPE -4%, Montra complex bleeding, tracked wallets scalp new launches that die in 1-2h.
+- Run2: BTC -9.5%, total mcap -9.5%, HYPE -1% (relative strength). MONTRA $16.0M (ATH -56%) but +7% vs last recap: bounce, not reversal. Still risk-off.
+- Avoid calls from run1 (GHILLIE, CASHCOWS, MAX, CORPUS) are flat at +4h because already dead; scoring avoids on dead tokens is uninformative. Next time avoid only tokens still alive with a live bid.
+- Paper book: 58 trades, 22W/36L, realized -41. Stops gap past -35% (-38 to -48%). Only open: MONTRA.
+- Wallet patterns: w11/w12/w37/w43 same-size clips = one operator (low rank). w33 (rank 2) trickle-sells ICE 1% bags, then scalps tiny Ascend launches. w13, w28, w8, w5, w7 spray tiny clips on every launch: breadth on <$20K launches is noise.
+- Still no focus call: 0 launches showed fb1h>=3 plus holders after exits. Test: tracked buyers still HOLDING at +4h, not fb1h alone.
+- Watch: HYDE ($713K, w19 repeat trades), Troy (+, $344K), ICE ($5.3M, holders 13).
