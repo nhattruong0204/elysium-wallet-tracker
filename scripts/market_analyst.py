@@ -642,8 +642,12 @@ def render(a: dict, doc: dict, stamp: str, hours: float, run_no: int, usage: dic
            events: list[dict], mem_ops: list[str], timers_set: int, rounds: int) -> str:
     w = doc.get("window") or {}
     since, until = parse_iso(w.get("since")), parse_iso(w.get("until"))
-    span = (f"{since.astimezone(LOCAL):%d %b %Y %H:%M}–{until.astimezone(LOCAL):%H:%M} (UTC+7)"
-            if since and until else stamp)
+    if since and until:
+        s_, u_ = since.astimezone(LOCAL), until.astimezone(LOCAL)
+        span = (f"{s_:%d %b %Y %H:%M}–{u_:%H:%M} (UTC+7)" if s_.date() == u_.date()
+                else f"{s_:%d %b %H:%M}–{u_:%d %b %Y %H:%M} (UTC+7)")
+    else:
+        span = stamp
     px = price_index(doc)
     icon = {"focus": "🟢", "watch": "👀", "neutral": "⚪", "avoid": "🔴"}
     kinds: dict[str, int] = {}
