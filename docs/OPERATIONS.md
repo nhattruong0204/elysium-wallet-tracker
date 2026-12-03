@@ -588,9 +588,9 @@ The full 🧠 thesis, the serial-launcher warning and the due-diligence block ap
 
 Sizing, from the 24 h before the change: 1,083 cards for 205 tokens. Under these rules 171 would have been anchors and 676 replies; 233 went out before any buy card in the window, mostly sells of older positions.
 
-## Card recap every 4 hours (2026-12-01)
+## Card recap (2026-12-01; on demand since 2026-12-02)
 
-`.github/workflows/card-report.yml` runs at 00:07, 04:07 … UTC (07:07, 11:07 … Bangkok). It writes one markdown table per 4-hour window to the **`reports` branch**:
+`.github/workflows/card-report.yml` runs when started from Actions (it had a 4-hourly schedule until 2026-12-02). It writes one markdown table per window (4 hours by default) to the **`reports` branch**:
 - `reports/latest.md`;
 - `reports/<date>/<HHMM>.md`, named after the window's end in UTC+7;
 - `README.md`, an index, newest first.
@@ -613,22 +613,16 @@ How it runs:
 - For tokens on MONTRA-quoted pools, the report uses only Montra's snapshots, because Agora's snapshots of those pools carry the market cap in MONTRA units.
 - After each published report, the Consensus bot posts a phone-sized summary in its group: the summary line and the top 12 tokens by market cap now, with two one-tap buttons, "Open this report" and "All reports" (the `reports` branch). It uses the `CONSENSUS_TG_BOT_TOKEN` and `CONSENSUS_TG_CHAT_ID` secrets. A Telegram failure is logged with HTTP status only and does not undo the report.
 
-### JSON sidecar and the 4-hourly analyst
+### JSON sidecar and the AI analyst (updated 2026-12-02)
 
-Each run also publishes `reports/<date>/<HHMM>.json` and `reports/latest.json`: the window's tokens with the fields the market analyst needs (field list in `docs/ANALYST.md`):
-- tracked flows in the window;
-- tracked buyers in the token's first hour;
-- launch funding;
-- Montra's fee and anti-snipe setup;
-- the paper book's rules, open positions and trades closed in the window.
+Each run publishes `reports/<date>/<HHMM>.json` next to the markdown. It holds the tokens with flows, launch funding, Montra's setup, an anonymised timeline of every card, and the paper book. The workflow passes `analysis/watch.txt` (the analyst's open calls, up to 120) as `--watch`, so those tokens stay priced in windows where they got no card.
 
-The script prints it after the markdown, behind a `<!-- card-report-json -->` line; the workflow splits the two and publishes nothing if the JSON does not parse. `--no-json` turns it off.
+After the recap, the **AI analyst** step wakes Claude (`claude-sonnet-5-5`). It follows the always-on agent pattern: an event inbox, self-set timers, a memory directory behind the Messages API memory tool, consolidation every 8 runs, and a Telegram ping only when it is worth one. It publishes the briefing, the scorecard and its state under `analysis/`. An `ask` input sends it a message. Details: `docs/ANALYST.md`.
 
-- **Watch list.** The workflow reads `analysis/watch.txt` from the `reports` branch and passes up to 120 addresses as `--watch`. Those tokens appear in the JSON's `watch[]` even in windows where they got no card, so the analyst can score its earlier picks. They never appear in the markdown table.
-- **Public branch.** No tracked-wallet address or label is in the JSON: paper positions and closed paper trades are published without their leader wallet.
-- **Push races.** The analyst pushes `analysis/` to the same branch, so the publish step rebases and retries a rejected push up to 3 times.
-
-The analyst is a Claude scheduled task (owner's claude.ai account) that runs about 30 minutes after each recap and follows `docs/ANALYST.md`. It writes `analysis/latest.md`, `analysis/<date>/<HHMM>.md`, `analysis/picks.jsonl`, `analysis/scorecard.md`, `analysis/strategy.md` and `analysis/watch.txt`. It is read-only towards production. Its only lever on the paper book is a proposal in `strategy.md`, or a draft pull request at most once a day, for the owner to review.
+- **Manual only.** The workflow has no schedule. GitHub's cron skipped every 4-hour slot here: the daily backup cron also ran 5–13 h late. Start it from Actions › card-report › Run workflow.
+- **The key.** It needs the `ANTHROPIC_API_KEY` repository secret (`NTHROPIC_API_KEY` is accepted too). Without it, the step is skipped.
+- **Failures.** An analyst failure never undoes the recap.
+- **The earlier analyst.** The Claude scheduled task (2026-12-01) is paused. Its files (`analysis/strategy.md`, `analysis/picks.jsonl`, `analysis/tools/`) stay on the branch as history.
 
 ## Consensus thresholds without a browser: `consensus-settings` (2026-12-01)
 

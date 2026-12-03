@@ -52,6 +52,55 @@ class Row:
     now_age_s: float | None = None
     holding: int = 0
     bought: int = 0
+    timeline: list = field(default_factory=list)     # card events for the analyst (JSON only)
+
+
+TIMELINE_MAX = 40
+_HEX40 = re.compile(r"0x[0-9a-fA-F]{40}")
+
+
+def _round2(x: float) -> float:
+    """Two significant figures: enough to read size, too coarse to match one transaction."""
+    if not x:
+        return 0.0
+    from math import floor, log10
+    return round(x, 1 - int(floor(log10(abs(x)))))
+
+
+def card_event(when: datetime, lab: str, p: dict[str, Any], alias: dict[str, str]) -> dict[str, Any]:
+    """One card, as the analyst sees it. The wallet becomes a per-window alias (w1, w2 ...),
+    the time is rounded to 5 minutes and the HYPE size to 2 significant figures, so the JSON
+    on the public branch cannot be matched back to a tracked wallet's transaction."""
+    ev: dict[str, Any] = {"t": (when - timedelta(minutes=when.minute % 5, seconds=when.second,
+                                                 microseconds=when.microsecond)
+                                ).astimezone(LOCAL).strftime("%H:%M"), "card": lab}
+    w = str(p.get("wallet") or "").lower()
+    if w:
+        ev["w"] = alias.setdefault(w, f"w{len(alias) + 1}")
+    try:
+        if p.get("hype_wei"):
+            ev["hype"] = _round2(int(p["hype_wei"]) / 1e18)
+    except (TypeError, ValueError):
+        pass
+    rank = p.get("rank")
+    if isinstance(rank, int):
+        ev["rank"] = "top10" if rank <= 10 else "top30" if rank <= 30 else "top100" if rank <= 100 else "ranked"
+    perf = p.get("perf") if isinstance(p.get("perf"), dict) else {}
+    try:
+        if perf.get("closes"):                    # 30-day record of the wallet
+            ev["win_rate_30d"] = round(int(perf.get("wins") or 0) / int(perf["closes"]), 2)
+            ev["closes_30d"] = int(perf["closes"])
+        if perf.get("rank"):
+            ev["perf_rank"] = f"{int(perf['rank'])}/{int(perf.get('of') or 0)}"
+    except (TypeError, ValueError, ZeroDivisionError):
+        pass
+    for k in ("is_new", "strong", "independent"):
+        if k in p and isinstance(p[k], (bool, int)):
+            ev[k] = p[k]
+    notes = [_HEX40.sub("0x…", str(n))[:90] for n in (p.get("notes") or [])[:3] if n]
+    if notes:
+        ev["notes"] = notes
+    return ev
 
 
 def card_label(p: dict[str, Any]) -> str:
@@ -100,6 +149,7 @@ def collect(c: sa.Connection, chain_id: int, since: datetime, until: datetime,
     card-less Row for each `watch` token (the analyst's open picks, scored in the JSON only)."""
     rows: dict[str, Row] = {}
     firsts: dict[str, dict[str, Any]] = {}
+    alias: dict[str, str] = {}          # wallet -> w1, w2 ... (this window only)
     for when, p in c.execute(sa.text(
             "SELECT coalesce(sent_at, created_at), payload FROM notification_outbox "
             "WHERE status = 'sent' AND coalesce(last_error, '') NOT LIKE 'suppressed%' "
@@ -112,6 +162,8 @@ def collect(c: sa.Connection, chain_id: int, since: datetime, until: datetime,
         r = rows.setdefault(tok, Row(token=tok))
         lab = card_label(p)
         r.cards[lab] += 1
+        if len(r.timeline) < TIMELINE_MAX:
+            r.timeline.append(card_event(when, lab, p, alias))
         if p.get("symbol"):
             r.symbol = str(p["symbol"])
         if r.first_at is None:
@@ -347,7 +399,7 @@ def to_json(rows: list[Row], since: datetime, until: datetime, ext: dict[str, di
             "now_snapshot_age_min": None if r.now_age_s is None else round(r.now_age_s / 60),
             "drawdown_from_ath": None if dd is None else round(dd, 3),
             "tracked_holding": r.holding, "tracked_ever": r.bought,
-            **ext.get(r.token, {}), "montra": mf.get(r.token)})
+            **ext.get(r.token, {}), "montra": mf.get(r.token), "timeline": r.timeline})
     return json.dumps({"window": {"since": iso(since), "until": iso(until)}, "tokens": toks,
                        "watch": watch, "paper": paper}, separators=(",", ":"), default=str)
 
