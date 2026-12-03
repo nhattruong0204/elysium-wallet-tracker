@@ -1,3 +1,2 @@
 # Memory index
-
-(empty: first session. Keep one line per note file: path, what it holds.)
+- notes/regime.md: baseline regime read, run #1 (12-03), paper book state, wallet behaviour patterns
