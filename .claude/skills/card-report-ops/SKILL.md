@@ -27,6 +27,8 @@ description: Run, backfill, debug or change the card-report workflow and its AI 
    - commit, even after a failure, so events stay pending.
 5. **Briefing to Telegram:** only if the analyst chose to ping, or he asked something.
 
+**Quickest view:** each run's **Summary** page (Actions › the run) shows the recap and the analyst's briefing in full, plus a collapsed analyst log. The `reports` branch keeps the permanent copies.
+
 ## Debugging
 
 - **Job log.** It shows counts and token usage only, never content. Look for `run #N`, `answer after K rounds`, and `notify=`.

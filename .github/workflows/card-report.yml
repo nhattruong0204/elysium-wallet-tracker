@@ -163,6 +163,13 @@ jobs:
           [[ "$stamp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{4}$ ]] || { echo "no window marker"; exit 1; }
           echo "STAMP=$stamp" >> "$GITHUB_ENV"
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+          # The recap on the run's summary page (the reports branch keeps the permanent copy).
+          {
+            echo "> 📄 [reports/$stamp.md](https://github.com/$GITHUB_REPOSITORY/blob/reports/reports/$stamp.md) · [all reports](https://github.com/$GITHUB_REPOSITORY/tree/reports)"
+            echo
+            sed 's#](/reports/#](https://github.com/'"$GITHUB_REPOSITORY"'/blob/reports/reports/#g' "$RUNNER_TEMP/report.md"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
           mkdir -p "reports/$(dirname "$stamp")"
           cp "$RUNNER_TEMP/report.md" "reports/$stamp.md"
           cp "$RUNNER_TEMP/report.md" reports/latest.md
@@ -247,7 +254,21 @@ jobs:
           if [ "$rc" != 0 ]; then
             echo "::error title=AI analyst failed::$(grep -m1 -E 'ERROR' "$RUNNER_TEMP/analyst.err" | cut -c1-240)"
           fi
-          { echo "### AI analyst"; echo; echo '```'; grep -E 'INFO|WARNING|ERROR' "$RUNNER_TEMP/analyst.err" | cut -c1-240; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # The briefing on the run's summary page: this run's, or the last one if the window was already analysed.
+          base="https://github.com/$GITHUB_REPOSITORY/blob/reports"
+          {
+            echo "---"
+            if [ -f "analysis/$STAMP.md" ]; then
+              grep -q '"skipped": true' "$RUNNER_TEMP/analyst.out" && echo "> ℹ️ This window was already analysed; showing its briefing." && echo
+              echo "> 🧠 [analysis/$STAMP.md]($base/analysis/$STAMP.md) · [track record]($base/analysis/scorecard.md) · [memory]($base/analysis/memory/index.md)"
+              echo
+              sed -e "s#](/reports/#]($base/reports/#g" -e "s#](/analysis/#]($base/analysis/#g" "analysis/$STAMP.md"
+            else
+              echo "### 🧠 AI analyst: no briefing for this window"
+            fi
+            echo; echo "<details><summary>Analyst log</summary>"; echo; echo '```'
+            grep -E 'INFO|WARNING|ERROR' "$RUNNER_TEMP/analyst.err" | cut -c1-240; echo '```'; echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
           # Commit whatever durable state the run left, even after a failure: pending inbox events
           # (the owner's message included) and memory writes carry over to the next run.
           git add analysis

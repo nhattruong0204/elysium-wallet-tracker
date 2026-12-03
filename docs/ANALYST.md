@@ -98,7 +98,11 @@ Owner instructions, memory index, the report log, the inbox, token notes, the co
 
 The window also carries the paper book.
 
-## Output (`reports` branch)
+## Output
+
+The run's **Summary** page shows the recap and the briefing in full, plus a collapsed analyst log, so you don't need to open the branch. If a window was already analysed, the summary shows its existing briefing. The permanent copies stay on the `reports` branch:
+
+## Output files (`reports` branch)
 
 | File | Content |
 |---|---|
