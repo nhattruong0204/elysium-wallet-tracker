@@ -688,7 +688,8 @@ def render(a: dict, doc: dict, stamp: str, hours: float, run_no: int, usage: dic
           + " ([memory](/analysis/memory/index.md)). Telegram: "
           + ("sent" if a["notify"]["send"] else "kept quiet") + f" ({one_line(a['notify']['why'])}).*",
           f"*{model}, effort {effort}; {usage.get('input_tokens', 0):,} input "
-          f"(+{usage.get('cache_read_input_tokens', 0):,} cached) and {usage.get('output_tokens', 0):,} output tokens. "
+          f"(+{usage.get('cache_creation_input_tokens', 0):,} cache-written, {usage.get('cache_read_input_tokens', 0):,} "
+          f"cache-read) and {usage.get('output_tokens', 0):,} output tokens. "
           "Paper only, not financial advice: alerts come from tracked wallets and a market cap is not liquidity.*", ""]
     return "\n".join(L)
 
@@ -844,7 +845,8 @@ def run(args: argparse.Namespace, api_key: str, caller=call_claude, now: datetim
                   "model": args.model, "effort": args.effort,
                   "digest": digest(doc, {n["token"]: n for n in a["token_notes"]}),
                   "answer": json.dumps(a, separators=(",", ":"), ensure_ascii=False),
-                  "usage": {k: usage.get(k) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens")},
+                  "usage": {k: usage.get(k) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                                       "cache_creation_input_tokens")},
                   "rounds": rounds, "memory_ops": len(mem.ops)})
     write_jsonl(sess / "turns.jsonl", turns[-TURNS_KEPT:])
     live = [c["token"] for c in calls if c.get("status") != "closed"] + timers.tokens()
