@@ -704,15 +704,14 @@ PY
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
 import json
+import os
 import traceback
-from datetime import timedelta
 
 import sqlalchemy as sa
 
 from agora_tracker.dburl import resolve_database_url
 
 A = "0x6d1523348ad84210ee51d08676618ff5dd2b2819"
-ALIAS = (0x1111 << 144) + 0x1111
 
 
 def short(x):
@@ -721,162 +720,68 @@ def short(x):
 
 
 def out(tag, **kw):
-    print(f"UNS_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:680], flush=True)
+    print(f"UN2_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:680], flush=True)
 
 
 try:
     eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
     with eng.connect() as c:
-        q = lambda sql, **p: c.execute(sa.text(sql), p).all()  # noqa: E731
-        prof = q("SELECT symbol, name, launchpad, launched_at, first_seen_at FROM token_profiles WHERE address=:a", a=A)
-        out("PROFILE", found=bool(prof), row=prof[0] if prof else None)
-        lf = q("SELECT value FROM service_state WHERE key=:k", k="launchfund:" + A)
-        creator = None
-        if lf:
-            v = lf[0][0]
-            creator = str(v.get("creator") or "").lower()
-            funder = str(v.get("funder") or "").lower()
-            selfb = bool(funder and creator and int(funder, 16) - int(creator, 16) == ALIAS)
-            mins = (v.get("launched_at", 0) - v.get("funded_at", 0)) / 60 if v.get("funded_at") else None
-            out("LAUNCHFUND", kind=v.get("kind"), creator=short(creator), funder=short(funder), self_bridged=selfb,
-                funded_min_before=round(mins, 1) if mins is not None else None,
-                keys=",".join(sorted(v.keys())))
-            if funder:
-                n = q("SELECT count(*) FROM service_state WHERE key LIKE 'launchfund:%' AND (value->>'funder'=:f OR value->>'creator'=:c)",
-                      f=funder, c=creator)[0][0]
-                out("SERIAL", launches_by_same_funder_or_creator=n)
-        else:
-            out("LAUNCHFUND", none=True)
-        asc = q("SELECT creator, escrow, fee_pips, builder_fee_pips FROM ascend_launches WHERE token=:a", a=A)
-        if asc:
-            out("ASCEND", creator=short(asc[0][0]), escrow=short(asc[0][1]), fee_pips=asc[0][2], builder=asc[0][3])
-        # as a creator?
-        asc2 = q("SELECT count(*) FROM ascend_launches WHERE creator=:a OR escrow=:a", a=A)[0][0]
-        lf2 = q("SELECT count(*) FROM service_state WHERE key LIKE 'launchfund:%' AND (value->>'creator'=:a OR value->>'funder'=:a)", a=A)[0][0]
-        out("AS_LAUNCHER", ascend=asc2, launchfund=lf2)
-
-        rate = q("SELECT hype_usd FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1")
-        hype = float(rate[0][0]) if rate else None
-        snaps = q("""SELECT date_trunc('hour', captured_at) h, source, max(mcap_hype)::float, min(mcap_hype)::float,
-                            (array_agg(mcap_hype::float ORDER BY captured_at DESC))[1], max(holders) FILTER (WHERE true)
-                     FROM token_market_snapshots WHERE token=:a GROUP BY 1,2 ORDER BY 1""", a=A) if False else []
-        cols = {r[0] for r in q("SELECT column_name FROM information_schema.columns WHERE table_name='token_market_snapshots'")}
-        hold = "max(holders)" if "holders" in cols else "NULL"
-        snaps = q(f"""SELECT date_trunc('hour', captured_at) h, source, max(mcap_hype)::float, min(mcap_hype)::float,
-                             (array_agg(mcap_hype::float ORDER BY captured_at DESC))[1], {hold}
-                      FROM token_market_snapshots WHERE token=:a GROUP BY 1,2 ORDER BY 1""", a=A)
-        srcs = sorted({s[1] for s in snaps})
-        pref = "montra" if "montra" in srcs else (srcs[0] if srcs else None)
-        ser = [s for s in snaps if s[1] == pref]
-        out("SNAPS", n_hours=len(ser), sources=",".join(srcs), using=pref, hype_usd=hype)
-        if ser:
-            peak = max(ser, key=lambda s: s[2])
-            out("PEAK", hour=peak[0].isoformat(), mcap_usd=round(peak[2] * hype) if hype else None)
-            last = ser[-1]
-            out("NOW", hour=last[0].isoformat(), mcap_usd=round(last[4] * hype) if hype else None, holders=last[5])
-            # 6-hour path since launch, as close-of-bucket
-            buck = {}
-            for s in ser:
-                k = s[0].replace(hour=(s[0].hour // 6) * 6)
-                buck[k] = (s[4], s[2], s[3], s[5])
-            for k, (close, hi, lo, hd) in sorted(buck.items()):
-                out("PATH6H", t=k.strftime("%m-%d %H:00Z"), close=round(close * hype) if hype else None,
-                    hi=round(hi * hype) if hype else None, lo=round(lo * hype) if hype else None, holders=hd)
-            # worst 1h drops
-            drops = []
-            for p, n in zip(ser, ser[1:]):
-                if p[4] and n[4]:
-                    drops.append((n[4] / p[4] - 1, n[0]))
-            for d, t in sorted(drops)[:6]:
-                out("DROP1H", t=t.strftime("%m-%d %H:00Z"), chg=f"{d:+.1%}")
-
-        tr = q("""SELECT date_trunc('hour', t.block_time) h, t.kind, count(*), count(DISTINCT t.wallet),
-                         sum(t.hype_wei)::float/1e18
-                  FROM trades t WHERE t.token=:a GROUP BY 1,2 ORDER BY 1""", a=A) if "block_time" in {r[0] for r in q(
-            "SELECT column_name FROM information_schema.columns WHERE table_name='trades'")} else None
-        tcols = {r[0] for r in q("SELECT column_name FROM information_schema.columns WHERE table_name='trades'")}
-        out("TRADECOLS", cols=",".join(sorted(tcols))[:600])
-        tcol = "created_at" if "created_at" in tcols else None
-        if tr is None:
-            tr = q("""SELECT date_trunc('hour', COALESCE(b.block_time, t.created_at)) h, t.kind, count(*),
-                             count(DISTINCT t.wallet), coalesce(sum(t.hype_wei),0)::float/1e18
-                      FROM trades t LEFT JOIN blocks b ON b.chain_id=t.chain_id AND b.number=t.block_number
-                      WHERE t.token=:a GROUP BY 1,2 ORDER BY 1""", a=A) if "blocks" in {r[0] for r in q(
-                "SELECT table_name FROM information_schema.tables WHERE table_schema='public'")} else []
-        days = {}
-        for h, kind, n, w, hy in tr:
-            d = h.strftime("%m-%d") if h else "?"
-            x = days.setdefault((d, kind), [0, 0.0, set()])
-            x[0] += n
-            x[1] += hy or 0
-        for (d, kind), (n, hy, _) in sorted(days.items()):
-            out("TRADES_DAY", day=d, kind=kind, n=n, hype=round(hy, 1))
-        tot = q("""SELECT kind, count(*), count(DISTINCT wallet), coalesce(sum(hype_wei),0)::float/1e18 FROM trades
-                   WHERE token=:a GROUP BY kind""", a=A)
-        for k, n, w, hy in tot:
-            out("TRADES_TOTAL", kind=k, n=n, wallets=w, hype=round(hy, 1))
-        pos = q("SELECT count(*) FILTER (WHERE qty>0), count(*) FROM wallet_positions WHERE token=:a", a=A)
-        out("TRACKED_POS", holding=pos[0][0], ever=pos[0][1])
-        # the biggest tracked exits by realized HYPE (aggregated, no addresses)
-        big = q("""SELECT t.kind, (t.hype_wei::float/1e18) hy FROM trades t WHERE t.token=:a AND t.kind='SELL'
-                   ORDER BY t.hype_wei DESC NULLS LAST LIMIT 10""", a=A)
-        out("TOP_TRACKED_SELLS_HYPE", vals=",".join(str(round(b[1], 1)) for b in big))
-        cards = q("""SELECT date_trunc('day', created_at) d, payload->>'type', payload->>'kind', count(*)
-                     FROM notification_outbox WHERE payload->>'token'=:a AND status='sent' GROUP BY 1,2,3 ORDER BY 1""", a=A)
-        for d, ty, k, n in cards:
-            out("CARDS", day=d.strftime("%m-%d"), type=ty, kind=k, n=n)
-
-    # Montra card and on-chain supply facts
+        v = c.execute(sa.text("SELECT value FROM service_state WHERE key=:k"), {"k": "launchfund:" + A}).scalar()
+        creator = str(v.get("creator")).lower()
+        other = c.execute(sa.text("""SELECT value->>'token' FROM service_state WHERE key LIKE 'launchfund:%'
+                                     AND value->>'creator'=:c"""), {"c": creator}).scalars().all()
+        out("CREATOR_LAUNCHES", n=len(other))
+        for tok in other[:10]:
+            r = c.execute(sa.text("SELECT symbol, launched_at FROM token_profiles WHERE address=:a"), {"a": tok}).first()
+            m = c.execute(sa.text("""SELECT max(mcap_hype)::float, (array_agg(mcap_hype::float ORDER BY captured_at DESC))[1]
+                                     FROM token_market_snapshots WHERE token=:a AND source='montra'"""), {"a": tok}).first()
+            out("CREATOR_TOKEN", token=short(tok), symbol=r[0] if r else None, launched=r[1] if r else None,
+                peak_hype=round(m[0] or 0), now_hype=round(m[1] or 0))
+    from agora_tracker.config import load_config
+    from agora_tracker.market import AgoraMarket
+    from agora_tracker.rpc import RpcClient
+    cfg = load_config("/config/config.yaml")
     try:
-        from agora_tracker.config import load_config
-        from agora_tracker.market import AgoraMarket
-        import os
-        cfg = load_config(os.environ.get("TRACKER_CONFIG", "/app/config/config.yaml"))
-        m = AgoraMarket(cfg.market)
-        card = m.montra.card(A)
+        card = AgoraMarket(cfg.market).montra.card(A)
         if card:
-            keep = {k: card.get(k) for k in list(card.keys())[:60]}
-            s = json.dumps(keep, default=str)
-            for i in range(0, min(len(s), 3000), 600):
+            s = json.dumps(card, default=str)
+            s = s.replace(creator, short(creator))
+            for i in range(0, min(len(s), 4200), 600):
                 out("MONTRA", part=i // 600, json=s[i:i + 600])
         else:
             out("MONTRA", card=None)
-        from agora_tracker.rpc import RpcClient
-        rpc = RpcClient(cfg.chain.rpc_urls, expected_chain_id=cfg.chain.chain_id)
-        def call(data):
-            return rpc.call("eth_call", [{"to": A, "data": data}, "latest"])
-        ts = int(call("0x18160ddd"), 16)
-        dec = int(call("0x313ce567"), 16)
-        out("SUPPLY", total=ts / 10 ** dec, decimals=dec)
-        if creator:
-            bal = int(call("0x70a08231" + creator[2:].rjust(64, "0")), 16)
-            out("CREATOR_BAL", pct_supply=round(bal / ts * 100, 3))
-        head = rpc.block_number()
-        # creator's outgoing transfers of the token (who it sent to is not printed)
-        if creator:
-            topic0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-            frm = "0x" + creator[2:].rjust(64, "0")
-            span, total_out, n_out, scanned = 20000, 0, 0, 0
-            start = max(0, head - 600_000)
-            b = start
-            while b <= head and scanned < 40:
-                try:
-                    logs = rpc.call("eth_getLogs", [{"address": A, "fromBlock": hex(b), "toBlock": hex(min(head, b + span - 1)),
-                                                     "topics": [topic0, frm]}])
-                    for lg in logs:
-                        total_out += int(lg["data"], 16)
-                        n_out += 1
-                except Exception as e:  # noqa: BLE001
-                    out("LOGERR", at=b, err=type(e).__name__)
-                    break
-                b += span
-                scanned += 1
-            out("CREATOR_OUT", transfers=n_out, pct_supply=round(total_out / ts * 100, 3),
-                blocks_scanned=f"{start}-{min(head, b)}", head=head)
     except Exception:
-        out("CHAINERR", tb=traceback.format_exc().replace("\n", " ")[-500:])
+        out("MONTRAERR", tb=traceback.format_exc().replace("\n", " ")[-300:])
+    rpc = RpcClient(cfg.chain.rpc_urls, expected_chain_id=cfg.chain.chain_id)
+    call = lambda data: rpc.call("eth_call", [{"to": A, "data": data}, "latest"])  # noqa: E731
+    ts = int(call("0x18160ddd"), 16)
+    dec = int(call("0x313ce567"), 16)
+    bal = int(call("0x70a08231" + creator[2:].rjust(64, "0")), 16)
+    out("SUPPLY", total=ts / 10 ** dec, creator_pct=round(bal / ts * 100, 3))
+    head = rpc.block_number()
+    topic0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+    pad = lambda a: "0x" + a[2:].rjust(64, "0")  # noqa: E731
+    lb = int(v.get("launch_block") or v.get("block") or 0)
+    out("BLOCKS", launch_block=lb, head=head)
+    for label, topics in (("OUT", [topic0, pad(creator)]), ("IN", [topic0, None, pad(creator)])):
+        total, n, b, span, err = 0, 0, max(lb - 10, 0), 50_000, None
+        while b <= head:
+            try:
+                logs = rpc.call("eth_getLogs", [{"address": A, "fromBlock": hex(b), "toBlock": hex(min(head, b + span - 1)),
+                                                 "topics": topics}])
+            except Exception as e:  # noqa: BLE001
+                if span > 2000:
+                    span //= 4
+                    continue
+                err = type(e).__name__
+                break
+            for lg in logs:
+                total += int(lg["data"], 16)
+                n += 1
+            b += span
+        out("CREATOR_" + label, transfers=n, pct_supply=round(total / ts * 100, 3), reached=min(b, head), err=err)
 except Exception:
-    print("UNS_ERR|" + traceback.format_exc().replace("\n", " ")[-650:])
+    print("UN2_ERR|" + traceback.format_exc().replace("\n", " ")[-650:])
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
