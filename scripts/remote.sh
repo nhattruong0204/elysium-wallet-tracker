@@ -704,84 +704,82 @@ PY
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
 import json
-import os
 import traceback
 
 import sqlalchemy as sa
 
 from agora_tracker.dburl import resolve_database_url
 
-A = "0x6d1523348ad84210ee51d08676618ff5dd2b2819"
-
-
-def short(x):
-    x = str(x or "")
-    return x[:6] + "…" + x[-4:] if len(x) == 42 else x
+T = {"MONTRA": "0x063f7cc5339f92a5fd7baf3d22233044fda1f327", "ICE": "0x49c08c6bb912f512a467a2973fb93cb2c91436de",
+     "UNSEEN": "0x6d1523348ad84210ee51d08676618ff5dd2b2819", "LiquidV": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+     "HYDE": "0x594267928a0e4aa76e34ac441b116e01ff231df5", "EVERMOR": "0x7f4f3b9770648262fe5133b9cb8a2155173be0d4",
+     "YTR": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb", "Troy": "0x597e37295e8ee74d55969def5007dd5afb3a6b2a",
+     "PORTED": "0x21436b58f67724025a53c396f796dcd50c6d4f44", "INDEX": "0xbdf7119c6fa191ea0576792910c8db8ca3f0e801",
+     "CORPUS": "0xa0d3c65d7de62931c1a0cf62fb9bbdac7af29215", "TAIL": "0xc6333959d096f151dee397ac56c9259a1127b870",
+     "LEASH": "0x0d442948a8748f0296af853c85ec054d875c010f", "PANTHEON": "0x892723bf41f2e1af70adb1ff19036810888473a3",
+     "VOLTA": "0x0f79931689af199e7cf868ed1107bba2c83c68f7", "TANGENT": "0x5bc7c1f1afc2d1c51a0bdfc241cb525bc4b02fc9"}
 
 
 def out(tag, **kw):
-    print(f"UN2_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:680], flush=True)
+    print(f"DD_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
 
 
 try:
-    eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
-    with eng.connect() as c:
-        v = c.execute(sa.text("SELECT value FROM service_state WHERE key=:k"), {"k": "launchfund:" + A}).scalar()
-        creator = str(v.get("creator")).lower()
-        other = c.execute(sa.text("""SELECT value->>'token' FROM service_state WHERE key LIKE 'launchfund:%'
-                                     AND value->>'creator'=:c"""), {"c": creator}).scalars().all()
-        out("CREATOR_LAUNCHES", n=len(other))
-        for tok in other[:10]:
-            r = c.execute(sa.text("SELECT symbol, launched_at FROM token_profiles WHERE address=:a"), {"a": tok}).first()
-            m = c.execute(sa.text("""SELECT max(mcap_hype)::float, (array_agg(mcap_hype::float ORDER BY captured_at DESC))[1]
-                                     FROM token_market_snapshots WHERE token=:a AND source='montra'"""), {"a": tok}).first()
-            out("CREATOR_TOKEN", token=short(tok), symbol=r[0] if r else None, launched=r[1] if r else None,
-                peak_hype=round(m[0] or 0), now_hype=round(m[1] or 0))
     from agora_tracker.config import load_config
     from agora_tracker.market import AgoraMarket
     from agora_tracker.rpc import RpcClient
     cfg = load_config("/config/config.yaml")
-    try:
-        card = AgoraMarket(cfg.market).montra.card(A)
-        if card:
-            s = json.dumps(card, default=str)
-            s = s.replace(creator, short(creator))
-            for i in range(0, min(len(s), 4200), 600):
-                out("MONTRA", part=i // 600, json=s[i:i + 600])
-        else:
-            out("MONTRA", card=None)
-    except Exception:
-        out("MONTRAERR", tb=traceback.format_exc().replace("\n", " ")[-300:])
+    m = AgoraMarket(cfg.market)
     rpc = RpcClient(cfg.chain.rpc_urls, expected_chain_id=cfg.chain.chain_id)
-    call = lambda data: rpc.call("eth_call", [{"to": A, "data": data}, "latest"])  # noqa: E731
-    ts = int(call("0x18160ddd"), 16)
-    dec = int(call("0x313ce567"), 16)
-    bal = int(call("0x70a08231" + creator[2:].rjust(64, "0")), 16)
-    out("SUPPLY", total=ts / 10 ** dec, creator_pct=round(bal / ts * 100, 3))
-    head = rpc.block_number()
-    topic0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-    pad = lambda a: "0x" + a[2:].rjust(64, "0")  # noqa: E731
-    lb = int(v.get("launch_block") or v.get("block") or 0)
-    out("BLOCKS", launch_block=lb, head=head)
-    for label, topics in (("OUT", [topic0, pad(creator)]), ("IN", [topic0, None, pad(creator)])):
-        total, n, b, span, err = 0, 0, max(lb - 10, 0), 50_000, None
-        while b <= head:
+    eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
+    with eng.connect() as c:
+        for sym, a in T.items():
             try:
-                logs = rpc.call("eth_getLogs", [{"address": A, "fromBlock": hex(b), "toBlock": hex(min(head, b + span - 1)),
-                                                 "topics": topics}])
-            except Exception as e:  # noqa: BLE001
-                if span > 2000:
-                    span //= 4
-                    continue
-                err = type(e).__name__
-                break
-            for lg in logs:
-                total += int(lg["data"], 16)
-                n += 1
-            b += span
-        out("CREATOR_" + label, transfers=n, pct_supply=round(total / ts * 100, 3), reached=min(b, head), err=err)
+                card = None
+                try:
+                    card = m.montra.card(a)
+                except Exception as e:  # noqa: BLE001
+                    out("CARDERR", sym=sym, err=type(e).__name__)
+                creator = None
+                if card:
+                    md = card.get("metadata") or {}
+                    st = card.get("stats") or {}
+                    creator = str(card.get("creator") or "").lower()
+                    q = (card.get("quote") or {}).get("symbol")
+                    out("CARD", sym=sym, site=md.get("website"), x=md.get("twitter"), tg=md.get("telegram"), holders=card.get("holders"),
+                        mcap=round(card.get("marketCapUsd") or 0), vol24=round(card.get("volume24hUsd") or 0),
+                        chg24=round(card.get("change24hPct") or 0, 1), fee=card.get("totalFeePips"), rcpt=card.get("recipientKind"),
+                        sealed=card.get("liquiditySealed"), quote=q,
+                        creatorClaimed=round(int(st.get("creatorClaimed") or 0) / 1e18, 1),
+                        burnedPct=round(int(st.get("burnedTokens") or 0) / max(int(card.get("supply") or 1), 1) * 100, 2),
+                        swaps=st.get("swaps"), buys=st.get("buys"), sells=st.get("sells"),
+                        grad=(card.get("graduation") or {}).get("stage"))
+                asc = c.execute(sa.text("SELECT creator, escrow, supply_seeded::text, dev_buy_tokens::text FROM ascend_launches WHERE token=:a"), {"a": a}).first()
+                if asc:
+                    creator = creator or str(asc[0]).lower()
+                    out("ASCEND", sym=sym, creator=asc[0][:6] + "…" + asc[0][-4:], escrow=(asc[1] or "")[:6], seeded=asc[2], devbuy=asc[3])
+                lf = c.execute(sa.text("SELECT value FROM service_state WHERE key=:k"), {"k": "launchfund:" + a}).scalar()
+                if lf and not creator:
+                    creator = str(lf.get("creator") or "").lower()
+                ts = int(rpc.call("eth_call", [{"to": a, "data": "0x18160ddd"}, "latest"]), 16)
+                pct = None
+                if creator and len(creator) == 42:
+                    bal = int(rpc.call("eth_call", [{"to": a, "data": "0x70a08231" + creator[2:].rjust(64, "0")}, "latest"]), 16)
+                    pct = round(bal / ts * 100, 2) if ts else None
+                # 7-day tracked flow and snapshot trend
+                fl = c.execute(sa.text("""SELECT kind, count(DISTINCT wallet), coalesce(sum(hype_wei),0)::float/1e18 FROM trades
+                                          WHERE token=:a AND block_time > now() - interval '7 days' AND kind IN ('BUY','SELL') GROUP BY kind"""),
+                               {"a": a}).all()
+                f = {k: (w, round(h)) for k, w, h in fl}
+                sn = c.execute(sa.text("""SELECT date_trunc('day', captured_at) d, (array_agg(mcap_hype::float ORDER BY captured_at DESC))[1]
+                                          FROM token_market_snapshots WHERE token=:a AND source=:s AND captured_at > now()-interval '8 days'
+                                          GROUP BY 1 ORDER BY 1"""), {"a": a, "s": "montra" if card else "agora"}).all()
+                out("CHAIN", sym=sym, creator_pct=pct, buy7d=f.get("BUY"), sell7d=f.get("SELL"),
+                    daily_close_hype="/".join(str(round(x[1])) for x in sn))
+            except Exception:
+                out("ERR", sym=sym, tb=traceback.format_exc().replace("\n", " ")[-300:])
 except Exception:
-    print("UN2_ERR|" + traceback.format_exc().replace("\n", " ")[-650:])
+    print("DD_FATAL|" + traceback.format_exc().replace("\n", " ")[-600:])
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
