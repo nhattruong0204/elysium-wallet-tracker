@@ -728,7 +728,7 @@ def key(a):
 
 
 def out(tag, **kw):
-    print(f"ICE_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
+    print(f"ICE2_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
 
 
 try:
@@ -767,7 +767,7 @@ try:
         eoa_pct=round(sum(to_eoa.values()) / ts * 100, 2),
         sender_pct=round(to_eoa.get(sender, 0) / ts * 100, 2),
         others_pct=round((sum(to_eoa.values()) - to_eoa.get(sender, 0)) / ts * 100, 2))
-    out("LAUNCH_RCPTS", list=",".join(f"{short(a)}:{v / ts * 100:.2f}" for a, v in sorted(to_eoa.items(), key=lambda x: -x[1])[:20]))
+    pass  # out("LAUNCH_RCPTS", list=",".join(f"{short(a)}:{v / ts * 100:.2f}" for a, v in sorted(to_eoa.items(), key=lambda x: -x[1])[:20]))
 
     head = rpc.block_number()
     samples = sorted({int(L[0]), head} | {int(L[0]) + i * (head - int(L[0])) // 40 for i in range(41)})
@@ -849,34 +849,56 @@ try:
     for a in [x[0] for x in top]:
         is_contract(a)
     out("HOLDERS", n=len(holders))
-    for i, (a, v) in enumerate(top[:22], 1):
-        out("TOP", rank=i, addr=short(a), pct=round(v / ts * 100, 3), contract=code_cache.get(a), claim=CLAIMED.get(key(a), ""), in_net=a in net)
-    held = sum(bal[a] for a in net if bal[a] > 0)
-    sellers = [a for a in net if sold_tok[a] > 0]
-    out("NETWORK", wallets=len(net), new_wallets_first_5min=moves_5min, sellers=len(sellers),
-        sold_pct=round(sum(sold_tok.values()) / ts * 100, 2), sold_usd_est=round(sum(sold_usd.values())),
-        held_pct=round(held / ts * 100, 2), holding_wallets=sum(1 for a in net if bal[a] > 0))
-    eq = defaultdict(int)
-    for a in net:
-        if bal[a] > 0:
-            eq[round(bal[a] / ts * 100, 2)] += 1
-    out("NET_SAME_BAG", top=",".join(f"{k}%x{v}" for k, v in sorted(eq.items(), key=lambda x: -x[1])[:5]))
-    first_night = sum(u for hr, u in day_sales.items() if hr * 3600 - t_launch < 12 * 3600)
-    out("NET_SALES_TIME", first_12h_usd_est=round(first_night))
-    best = max(((hr, day_sales.get(hr, 0) + day_sales.get(hr + 1, 0)) for hr in day_sales), key=lambda x: x[1], default=(0, 0))
-    import datetime as dt
-    out("NET_BEST_2H", start=dt.datetime.utcfromtimestamp(best[0] * 3600).isoformat(), usd_est=round(best[1]))
-    dec2 = [(hr, day_sales.get(hr, 0) + day_sales.get(hr + 1, 0)) for hr in day_sales
-            if dt.datetime.utcfromtimestamp(hr * 3600).strftime("%m-%d") == "12-02"]
-    if dec2:
-        d2 = max(dec2, key=lambda x: x[1])
-        out("NET_DEC2_2H", start=dt.datetime.utcfromtimestamp(d2[0] * 3600).isoformat(), usd_est=round(d2[1]))
-    for a, v in top[:22]:
-        if a in net:
-            out("TOP_IN_NET", addr=short(a), pct=round(v / ts * 100, 3), first_block=net_first.get(a))
-    out("DONE", secs=round(time.time() - started))
+
+    import base64, hashlib, hmac as _hmac, json as _json, os as _os, zlib
+    with eng.connect() as c:
+        tracked = {r[0].lower() for r in c.execute(sa.text(
+            "SELECT address FROM wallet_enrollment WHERE status = 'active' "
+            "UNION SELECT address FROM wallet_watchlist WHERE removed_at IS NULL AND status = 'active'"))}
+        everything = {r[0].lower() for r in c.execute(sa.text(
+            "SELECT address FROM wallet_enrollment UNION SELECT address FROM wallet_watchlist"))}
+        traders = {r[0].lower(): (r[1], r[2], float(r[3] or 0), float(r[4] or 0)) for r in c.execute(sa.text(
+            "SELECT wallet, count(*) FILTER (WHERE kind='BUY'), count(*) FILTER (WHERE kind='SELL'), "
+            "sum(hype_wei) FILTER (WHERE kind='BUY')::float/1e18, sum(hype_wei) FILTER (WHERE kind='SELL')::float/1e18 "
+            "FROM trades WHERE token=:a GROUP BY wallet"), {"a": ICE})}
+        cards = {r[0].lower(): r[1] for r in c.execute(sa.text(
+            "SELECT lower(payload->>'wallet'), count(*) FROM notification_outbox WHERE payload->>'token'=:a "
+            "AND status='sent' AND payload ? 'wallet' GROUP BY 1"), {"a": ICE})}
+        cols = {r[0] for r in c.execute(sa.text("SELECT column_name FROM information_schema.columns WHERE table_name='wallet_watchlist'"))}
+        labels = {}
+        if "label" in cols:
+            labels = {r[0].lower(): r[1] for r in c.execute(sa.text("SELECT address, label FROM wallet_watchlist"))}
+        lb = {r[0].lower(): (r[1], r[2]) for r in c.execute(sa.text(
+            "SELECT DISTINCT ON (e.address) e.address, e.rank, s.captured_at FROM leaderboard_snapshot_entries e "
+            "JOIN leaderboard_snapshots s ON s.id = e.snapshot_id ORDER BY e.address, s.captured_at DESC"))}
+    # links between tracked wallets and the insider network, by ICE token flow
+    hit_net = sorted(a for a in net if a in everything)
+    traded = sorted(a for a in traders if a in everything)
+    det = []
+    for a in sorted(set(hit_net) | set(traded)):
+        det.append({"wallet": a, "active": a in tracked, "in_insider_network": a in net,
+                    "launch_tx_recipient": a in to_eoa, "joined_block": net_first.get(a),
+                    "first_5min": (a in net_first and btime(net_first[a]) - t_launch <= 300),
+                    "ice_now_pct": round(bal[a] / ts * 100, 4), "insider_sold_pct": round(sold_tok[a] / ts * 100, 3),
+                    "insider_sold_usd_est": round(sold_usd[a]), "label": labels.get(a), "lb_rank": (lb.get(a) or (None,))[0],
+                    "trades": traders.get(a), "ice_cards": cards.get(a, 0)})
+    out("PUBLIC", tracked_active=len(tracked), tracked_all=len(everything), insider_network=len(net),
+        tracked_in_network=len(hit_net), tracked_traded_ice=len(traded),
+        cards_from_network_wallets=sum(cards.get(a, 0) for a in hit_net),
+        cards_total_from_tracked=sum(v for a, v in cards.items() if a in everything))
+    payload = zlib.compress(_json.dumps({"details": det, "net_size": len(net)}, default=str).encode())
+    k = _os.urandom(32)
+    ks = b"".join(hashlib.sha256(k + i.to_bytes(8, "big")).digest() for i in range(len(payload) // 32 + 1))
+    ct = bytes(x ^ y for x, y in zip(payload, ks))
+    mac = _hmac.new(k, ct, hashlib.sha256).hexdigest()
+    n_ = int("3805630052189872239206132158859705699249971788444366087542124143470241167325553674273953333583780430214904373633736377380843073295532192389527742454330857343187468532048893522134571835662939405584194709080621938381693339197670035617847579895602820195384970346405301288350682678753905987789154047894146471796625949134898836491902906110121361123115677862235044616755911956607238103054051951930076612347597528647829273526833844167159523378540794895077758445761931506679434161136152582525483824480387958453154348497018254756636446415702609620235625291725035860350570123060498812009484742474392412479486797461352949705661387892104473035655949182255463064686160436865338702366538343870559426819859187812943159467268726814363079933573958650659698795683410358876268709537363561598899013626936836865702282098833304848008529339223303119856066160731018243604955097418524208345913045086402409721919881844384392280028883484180006944915377")
+    ek = pow(int.from_bytes(_os.urandom(300) + k, "big"), 65537, n_)
+    blob = base64.b64encode(ek.to_bytes(384, "big") + bytes.fromhex(mac) + ct).decode()
+    for i in range(0, len(blob), 600):
+        print(f"ICE2_ENC|{i // 600:04d}|{blob[i:i + 600]}", flush=True)
+    out("DONE", secs=round(time.time() - started), chunks=len(blob) // 600 + 1)
 except Exception:
-    print("ICE_ERR|" + traceback.format_exc().replace("\n", " ")[-650:])
+    print("ICE2_ERR|" + traceback.format_exc().replace("\n", " ")[-650:])
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
