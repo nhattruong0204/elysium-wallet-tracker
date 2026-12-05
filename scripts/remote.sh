@@ -770,23 +770,8 @@ try:
     out("LAUNCH_RCPTS", list=",".join(f"{short(a)}:{v / ts * 100:.2f}" for a, v in sorted(to_eoa.items(), key=lambda x: -x[1])[:20]))
 
     head = rpc.block_number()
-    logs, b, span = [], int(L[0]), 20000
-    while b <= head:
-        try:
-            r = rpc.call("eth_getLogs", [{"address": ICE, "fromBlock": hex(b), "toBlock": hex(min(head, b + span - 1)), "topics": [T0]}])
-        except Exception:  # noqa: BLE001
-            if span > 500:
-                span //= 4
-                continue
-            raise
-        logs += r
-        b += span
-        if len(r) < 2000 and span < 20000:
-            span *= 2
-    out("LOGS", n=len(logs), blocks=f"{L[0]}-{head}", secs=round(time.time() - started))
-    # block -> time by sampling
     samples = sorted({int(L[0]), head} | {int(L[0]) + i * (head - int(L[0])) // 40 for i in range(41)})
-    bt = [(s, int(rpc.call("eth_getBlockByNumber", [hex(s), False])["timestamp"], 16)) for s in samples]
+    bt = [(s_, int(rpc.call("eth_getBlockByNumber", [hex(s_), False])["timestamp"], 16)) for s_ in samples]
     bs = [x[0] for x in bt]
 
     def btime(n):
@@ -799,7 +784,7 @@ try:
         return t0 + (t1 - t0) * (n - b0) / max(b1 - b0, 1)
 
     rt = [r[0] for r in rates]
-    st_ = [s[0] for s in snaps]
+    st_ = [s_[0] for s_ in snaps]
 
     def usd_at(t, tokens):
         if not snaps or not rates:
@@ -809,44 +794,63 @@ try:
         return tokens / 1e18 * snaps[i][1] * rates[j][1]
 
     bal = defaultdict(int)
-    bytx = defaultdict(list)
-    for lg in logs:
-        f, t, v = ("0x" + lg["topics"][1][-40:]).lower(), ("0x" + lg["topics"][2][-40:]).lower(), int(lg["data"], 16)
-        bal[f] -= v
-        bal[t] += v
-        bytx[(int(lg["blockNumber"], 16), int(lg["transactionIndex"], 16), lg["transactionHash"])].append((f, t, v))
-    holders = sorted(((a, v) for a, v in bal.items() if v > 0 and a != "0x" + "0" * 40), key=lambda x: -x[1])
-    top = holders[:30]
-    for a in [x[0] for x in top]:
-        is_contract(a)
-    out("HOLDERS", n=len(holders))
-    for i, (a, v) in enumerate(top[:22], 1):
-        out("TOP", rank=i, addr=short(a), pct=round(v / ts * 100, 3), contract=code_cache.get(a), claim=CLAIMED.get(key(a), ""))
-    # insider network: launch-tx EOA recipients, extended through same-tx hand-offs and direct wallet transfers
     net = set(to_eoa)
     net_first = {a: int(L[0]) for a in net}
     sold_tok, sold_usd, day_sales = defaultdict(int), defaultdict(float), defaultdict(float)
     moves_5min = 0
     t_launch = btime(int(L[0]))
-    for (bn, ti, h), trs in sorted(bytx.items()):
-        senders_net = [f for f, t, v in trs if f in net]
-        if not senders_net:
-            continue
-        for f, t, v in trs:
-            if t in net or t == "0x" + "0" * 40:
+    nlogs, b, span = 0, int(L[0]), 5000
+    ZERO = "0x" + "0" * 40
+    while b <= head:
+        try:
+            r = rpc.call("eth_getLogs", [{"address": ICE, "fromBlock": hex(b), "toBlock": hex(min(head, b + span - 1)), "topics": [T0]}])
+        except Exception:  # noqa: BLE001
+            if span > 200:
+                span //= 4
                 continue
-            if is_contract(t):
-                if f in net:
-                    sold_tok[f] += v
-                    u = usd_at(btime(bn), v)
-                    sold_usd[f] += u
-                    day_sales[int(btime(bn)) // 3600] += u
-            else:
-                if f in net or any(ff in net for ff, tt, vv in trs):
+            raise
+        txs = defaultdict(list)
+        order = []
+        for lg in r:
+            h = lg["transactionHash"]
+            if h not in txs:
+                order.append((int(lg["blockNumber"], 16), h))
+            txs[h].append((("0x" + lg["topics"][1][-40:]).lower(), ("0x" + lg["topics"][2][-40:]).lower(), int(lg["data"], 16)))
+        nlogs += len(r)
+        del r
+        for bn, h in order:
+            trs = txs[h]
+            for f, t, v in trs:
+                bal[f] -= v
+                bal[t] += v
+            if not any(f in net for f, t, v in trs):
+                continue
+            for f, t, v in trs:
+                if t in net or t == ZERO:
+                    continue
+                if is_contract(t):
+                    if f in net:
+                        sold_tok[f] += v
+                        u = usd_at(btime(bn), v)
+                        sold_usd[f] += u
+                        day_sales[int(btime(bn)) // 3600] += u
+                else:
                     net.add(t)
                     net_first[t] = bn
                     if btime(bn) - t_launch <= 300:
                         moves_5min += 1
+        del txs
+        b += span
+        if span < 20000:
+            span *= 2
+    out("LOGS", n=nlogs, blocks=f"{L[0]}-{head}", secs=round(time.time() - started), net=len(net))
+    holders = sorted(((a, v) for a, v in bal.items() if v > 0 and a != ZERO), key=lambda x: -x[1])
+    top = holders[:30]
+    for a in [x[0] for x in top]:
+        is_contract(a)
+    out("HOLDERS", n=len(holders))
+    for i, (a, v) in enumerate(top[:22], 1):
+        out("TOP", rank=i, addr=short(a), pct=round(v / ts * 100, 3), contract=code_cache.get(a), claim=CLAIMED.get(key(a), ""), in_net=a in net)
     held = sum(bal[a] for a in net if bal[a] > 0)
     sellers = [a for a in net if sold_tok[a] > 0]
     out("NETWORK", wallets=len(net), new_wallets_first_5min=moves_5min, sellers=len(sellers),
