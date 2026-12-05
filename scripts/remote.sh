@@ -704,6 +704,7 @@ PY
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
 import bisect
+import json
 import time
 import traceback
 from collections import defaultdict
@@ -712,10 +713,9 @@ import sqlalchemy as sa
 
 from agora_tracker.dburl import resolve_database_url
 
-ICE = "0x49c08c6bb912f512a467a2973fb93cb2c91436de"
+A = "0x4dc6fb57cd7af23d928b2ab29bd4f43b300ea402"
 T0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-CLAIMED = {"fe3e5e6a": "team supply 10.37%", "16c37b4b": "3% insider", "982d77ce": "1% insider",
-           "5f68ee21": "1% insider", "b66254ba": "creator 0.74%", "c1d4d503": "#3 1.72%", "d16e0b55": "#4 1.67%"}
+ZERO = "0x" + "0" * 40
 started = time.time()
 
 
@@ -723,182 +723,146 @@ def short(a):
     return a[:6] + "…" + a[-4:]
 
 
-def key(a):
-    return a[2:6] + a[-4:]
-
-
 def out(tag, **kw):
-    print(f"ICE2_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
+    print(f"T4_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
 
 
 try:
     from agora_tracker.config import load_config
+    from agora_tracker.market import AgoraMarket
     from agora_tracker.rpc import RpcClient
     cfg = load_config("/config/config.yaml")
     rpc = RpcClient(cfg.chain.rpc_urls, expected_chain_id=cfg.chain.chain_id)
     eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
     with eng.connect() as c:
-        L = c.execute(sa.text("SELECT block_number, tx_hash, creator, escrow, recipient, supply_seeded::text, dev_buy_tokens::text, "
-                              "quote, pool_id, launched_at FROM ascend_launches WHERE token=:a"), {"a": ICE}).first()
-        rates = c.execute(sa.text("SELECT extract(epoch from observed_at)::bigint, hype_usd::float FROM hype_usd_rates "
-                                  "WHERE observed_at > now() - interval '12 days' ORDER BY 1")).all()
-        snaps = c.execute(sa.text("SELECT extract(epoch from captured_at)::bigint, price_hype::float FROM token_market_snapshots "
-                                  "WHERE token=:a AND price_hype > 0 ORDER BY 1"), {"a": ICE}).all()
-    out("LAUNCH", block=L[0], tx=L[1][:12], db_creator=short(L[2]), escrow=short(L[3] or "0x" + "0" * 40),
-        recipient=short(L[4] or "0x" + "0" * 40), seeded=L[5], devbuy=L[6], quote=short(L[7]), at=L[9])
-    tx = rpc.call("eth_getTransactionByHash", [L[1]])
-    sender = tx["from"].lower()
-    out("SENDER", launch_tx_from=short(sender), matches_claimed_creator=key(sender) == "b66254ba")
-    ts = int(rpc.call("eth_call", [{"to": ICE, "data": "0x18160ddd"}, "latest"]), 16)
-    rcpt = rpc.call("eth_getTransactionReceipt", [L[1]])
-    lt = [(("0x" + lg["topics"][1][-40:]).lower(), ("0x" + lg["topics"][2][-40:]).lower(), int(lg["data"], 16))
-          for lg in rcpt["logs"] if lg["address"].lower() == ICE and lg["topics"][0] == T0]
-    code_cache = {}
+        q = lambda s, **p: c.execute(sa.text(s), p).all()  # noqa: E731
+        prof = q("SELECT symbol, name, launchpad, launched_at FROM token_profiles WHERE address=:a", a=A)
+        out("PROFILE", row=prof[0] if prof else None)
+        lf = q("SELECT value FROM service_state WHERE key=:k", k="launchfund:" + A)
+        creator = None
+        if lf:
+            v = lf[0][0]
+            creator = str(v.get("creator") or "").lower()
+            fu = str(v.get("funder") or "").lower()
+            selfb = bool(fu and creator and int(fu, 16) - int(creator, 16) == (0x1111 << 144) + 0x1111)
+            mins = (v.get("launched_at", 0) - v.get("funded_at", 0)) / 60 if v.get("funded_at") else None
+            n_same = q("SELECT count(*) FROM service_state WHERE key LIKE 'launchfund:%' AND (value->>'funder'=:f OR value->>'creator'=:c)",
+                       f=fu, c=creator)[0][0]
+            out("LAUNCHFUND", kind=v.get("kind"), creator=short(creator), funder=short(fu) if fu else None, self_bridged=selfb,
+                funded_min_before=round(mins, 1) if mins is not None else None, launches_same_funder_or_creator=n_same)
+            others = q("SELECT value->>'token' FROM service_state WHERE key LIKE 'launchfund:%' AND key<>:k AND "
+                       "(value->>'funder'=:f OR value->>'creator'=:c)", k="launchfund:" + A, f=fu, c=creator)
+            for (tok,) in others[:8]:
+                r = q("SELECT symbol FROM token_profiles WHERE address=:a", a=tok)
+                m = q("SELECT max(mcap_hype)::float, (array_agg(mcap_hype::float ORDER BY captured_at DESC))[1] FROM token_market_snapshots "
+                      "WHERE token=:a AND source='montra'", a=tok)
+                out("SIBLING", token=short(tok), symbol=r[0][0] if r else None, peak_hype=round(m[0][0] or 0), now_hype=round(m[0][1] or 0))
+        asc = q("SELECT block_number, tx_hash, creator, escrow, dev_buy_tokens::text FROM ascend_launches WHERE token=:a", a=A)
+        rates = q("SELECT hype_usd::float FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1")
+        hype = rates[0][0] if rates else None
+        snaps = q("SELECT date_trunc('hour', captured_at), source, (array_agg(mcap_hype::float ORDER BY captured_at DESC))[1], max(mcap_hype)::float "
+                  "FROM token_market_snapshots WHERE token=:a GROUP BY 1,2 ORDER BY 1", a=A)
+        srcs = sorted({s[1] for s in snaps})
+        ser = [s for s in snaps if s[1] == ("montra" if "montra" in srcs else (srcs[0] if srcs else None))]
+        if ser and hype:
+            peak = max(ser, key=lambda s: s[3])
+            out("PRICE", hours=len(ser), first=f"{ser[0][0]:%m-%d %H:%M} ${ser[0][2]*hype:,.0f}", peak=f"{peak[0]:%m-%d %H:%M} ${peak[3]*hype:,.0f}",
+                now=f"{ser[-1][0]:%m-%d %H:%M} ${ser[-1][2]*hype:,.0f}")
+        tr = q("SELECT kind, count(*), count(DISTINCT wallet), coalesce(sum(hype_wei),0)::float/1e18 FROM trades WHERE token=:a GROUP BY kind", a=A)
+        for k, n, w, h in tr:
+            out("TRACKED", kind=k, trades=n, wallets=w, hype=round(h, 1))
+        pos = q("SELECT count(*) FILTER (WHERE qty>0), count(*) FROM wallet_positions WHERE token=:a", a=A)
+        out("TRACKED_POS", holding=pos[0][0], ever=pos[0][1])
+        fb = q("""SELECT count(DISTINCT t.wallet) FROM trades t JOIN token_profiles p ON p.address=t.token
+                  WHERE t.token=:a AND t.kind='BUY' AND t.block_time <= p.launched_at + interval '1 hour'""", a=A)
+        out("FB1H", tracked_buyers_first_hour=fb[0][0])
+        cards = q("SELECT payload->>'type', payload->>'kind', count(*) FROM notification_outbox WHERE payload->>'token'=:a AND status='sent' GROUP BY 1,2", a=A)
+        out("CARDS", c=cards)
+    card = None
+    try:
+        card = AgoraMarket(cfg.market).montra.card(A)
+    except Exception as e:  # noqa: BLE001
+        out("CARDERR", err=type(e).__name__)
+    if card:
+        md = card.get("metadata") or {}
+        st = card.get("stats") or {}
+        creator = creator or str(card.get("creator") or "").lower()
+        out("CARD", name=card.get("name"), symbol=card.get("symbol"), site=md.get("website"), x=md.get("twitter"), tg=md.get("telegram"),
+            holders=card.get("holders"), mcap=round(card.get("marketCapUsd") or 0), vol24=round(card.get("volume24hUsd") or 0),
+            chg24=card.get("change24hPct"), fee=card.get("totalFeePips"), rcpt=card.get("recipientKind"), sealed=card.get("liquiditySealed"),
+            antisnipe=(card.get("earlyBuyFee") or card.get("antiSnipe")), creatorClaimed=round(int(st.get("creatorClaimed") or 0) / 1e18, 1),
+            grad=(card.get("graduation") or {}).get("stage"), created=card.get("createdAt"))
+        out("DESC", d=str(md.get("description") or card.get("description") or "")[:600])
+        keys = sorted(card.keys())
+        out("CARDKEYS", k=",".join(keys)[:600])
+    ts = int(rpc.call("eth_call", [{"to": A, "data": "0x18160ddd"}, "latest"]), 16)
+    head = rpc.block_number()
+    # find the launch block: binary search on the first Transfer log
+    start_blk = int(asc[0][0]) if asc else None
+    if start_blk is None:
+        lo, hi = 1, head
+        # coarse: find a block with code
+        def has_code(b):
+            return len(rpc.call("eth_getCode", [A, hex(b)])) > 4
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if has_code(mid):
+                hi = mid
+            else:
+                lo = mid + 1
+        start_blk = lo
+    out("DEPLOY", block=start_blk)
+    code = {}
 
     def is_contract(a):
-        if a not in code_cache:
-            code_cache[a] = len(rpc.call("eth_getCode", [a, "latest"])) > 4
-        return code_cache[a]
-    to_eoa = defaultdict(int)
-    for f, t, v in lt:
-        if not is_contract(t) and t != "0x" + "0" * 40:
-            to_eoa[t] += v
-    out("LAUNCH_TX", ice_transfers=len(lt), eoa_recipients=len(to_eoa),
-        eoa_pct=round(sum(to_eoa.values()) / ts * 100, 2),
-        sender_pct=round(to_eoa.get(sender, 0) / ts * 100, 2),
-        others_pct=round((sum(to_eoa.values()) - to_eoa.get(sender, 0)) / ts * 100, 2))
-    pass  # out("LAUNCH_RCPTS", list=",".join(f"{short(a)}:{v / ts * 100:.2f}" for a, v in sorted(to_eoa.items(), key=lambda x: -x[1])[:20]))
-
-    head = rpc.block_number()
-    samples = sorted({int(L[0]), head} | {int(L[0]) + i * (head - int(L[0])) // 40 for i in range(41)})
-    bt = [(s_, int(rpc.call("eth_getBlockByNumber", [hex(s_), False])["timestamp"], 16)) for s_ in samples]
-    bs = [x[0] for x in bt]
-
-    def btime(n):
-        i = bisect.bisect_left(bs, n)
-        if i <= 0:
-            return bt[0][1]
-        if i >= len(bt):
-            return bt[-1][1]
-        (b0, t0), (b1, t1) = bt[i - 1], bt[i]
-        return t0 + (t1 - t0) * (n - b0) / max(b1 - b0, 1)
-
-    rt = [r[0] for r in rates]
-    st_ = [s_[0] for s_ in snaps]
-
-    def usd_at(t, tokens):
-        if not snaps or not rates:
-            return 0.0
-        i = max(0, min(len(snaps) - 1, bisect.bisect_left(st_, t)))
-        j = max(0, min(len(rates) - 1, bisect.bisect_left(rt, t)))
-        return tokens / 1e18 * snaps[i][1] * rates[j][1]
-
+        if a not in code:
+            code[a] = len(rpc.call("eth_getCode", [a, "latest"])) > 4
+        return code[a]
     bal = defaultdict(int)
-    net = set(to_eoa)
-    net_first = {a: int(L[0]) for a in net}
-    sold_tok, sold_usd, day_sales = defaultdict(int), defaultdict(float), defaultdict(float)
-    moves_5min = 0
-    t_launch = btime(int(L[0]))
-    nlogs, b, span = 0, int(L[0]), 5000
-    ZERO = "0x" + "0" * 40
+    first_tx = None
+    launch_rcpts = defaultdict(int)
+    launch_sender = None
+    nlogs, b, span = 0, start_blk, 5000
     while b <= head:
         try:
-            r = rpc.call("eth_getLogs", [{"address": ICE, "fromBlock": hex(b), "toBlock": hex(min(head, b + span - 1)), "topics": [T0]}])
+            r = rpc.call("eth_getLogs", [{"address": A, "fromBlock": hex(b), "toBlock": hex(min(head, b + span - 1)), "topics": [T0]}])
         except Exception:  # noqa: BLE001
             if span > 200:
                 span //= 4
                 continue
             raise
-        txs = defaultdict(list)
-        order = []
         for lg in r:
+            f, t, v = ("0x" + lg["topics"][1][-40:]).lower(), ("0x" + lg["topics"][2][-40:]).lower(), int(lg["data"], 16)
+            bal[f] -= v
+            bal[t] += v
             h = lg["transactionHash"]
-            if h not in txs:
-                order.append((int(lg["blockNumber"], 16), h))
-            txs[h].append((("0x" + lg["topics"][1][-40:]).lower(), ("0x" + lg["topics"][2][-40:]).lower(), int(lg["data"], 16)))
+            if first_tx is None and f != ZERO:
+                first_tx = h
+            if h == first_tx and not is_contract(t) and t != ZERO:
+                launch_rcpts[t] += v
         nlogs += len(r)
-        del r
-        for bn, h in order:
-            trs = txs[h]
-            for f, t, v in trs:
-                bal[f] -= v
-                bal[t] += v
-            if not any(f in net for f, t, v in trs):
-                continue
-            for f, t, v in trs:
-                if t in net or t == ZERO:
-                    continue
-                if is_contract(t):
-                    if f in net:
-                        sold_tok[f] += v
-                        u = usd_at(btime(bn), v)
-                        sold_usd[f] += u
-                        day_sales[int(btime(bn)) // 3600] += u
-                else:
-                    net.add(t)
-                    net_first[t] = bn
-                    if btime(bn) - t_launch <= 300:
-                        moves_5min += 1
-        del txs
         b += span
         if span < 20000:
             span *= 2
-    out("LOGS", n=nlogs, blocks=f"{L[0]}-{head}", secs=round(time.time() - started), net=len(net))
+    if first_tx:
+        launch_sender = rpc.call("eth_getTransactionByHash", [first_tx])["from"].lower()
+    out("LAUNCH_TX", tx=(first_tx or "")[:12], sender=short(launch_sender) if launch_sender else None,
+        sender_is_creator=(launch_sender == creator) if creator else None,
+        eoa_recipients=len(launch_rcpts), eoa_pct=round(sum(launch_rcpts.values()) / ts * 100, 2),
+        detail=",".join(f"{short(a)}:{v / ts * 100:.2f}" for a, v in sorted(launch_rcpts.items(), key=lambda x: -x[1])[:12]))
     holders = sorted(((a, v) for a, v in bal.items() if v > 0 and a != ZERO), key=lambda x: -x[1])
-    top = holders[:30]
-    for a in [x[0] for x in top]:
+    for a, _ in holders[:25]:
         is_contract(a)
-    out("HOLDERS", n=len(holders))
-
-    import base64, hashlib, hmac as _hmac, json as _json, os as _os, zlib
-    with eng.connect() as c:
-        tracked = {r[0].lower() for r in c.execute(sa.text(
-            "SELECT address FROM wallet_enrollment WHERE status = 'active' "
-            "UNION SELECT address FROM wallet_watchlist WHERE removed_at IS NULL AND status = 'active'"))}
-        everything = {r[0].lower() for r in c.execute(sa.text(
-            "SELECT address FROM wallet_enrollment UNION SELECT address FROM wallet_watchlist"))}
-        traders = {r[0].lower(): (r[1], r[2], float(r[3] or 0), float(r[4] or 0)) for r in c.execute(sa.text(
-            "SELECT wallet, count(*) FILTER (WHERE kind='BUY'), count(*) FILTER (WHERE kind='SELL'), "
-            "sum(hype_wei) FILTER (WHERE kind='BUY')::float/1e18, sum(hype_wei) FILTER (WHERE kind='SELL')::float/1e18 "
-            "FROM trades WHERE token=:a GROUP BY wallet"), {"a": ICE})}
-        cards = {r[0].lower(): r[1] for r in c.execute(sa.text(
-            "SELECT lower(payload->>'wallet'), count(*) FROM notification_outbox WHERE payload->>'token'=:a "
-            "AND status='sent' AND payload ? 'wallet' GROUP BY 1"), {"a": ICE})}
-        cols = {r[0] for r in c.execute(sa.text("SELECT column_name FROM information_schema.columns WHERE table_name='wallet_watchlist'"))}
-        labels = {}
-        if "label" in cols:
-            labels = {r[0].lower(): r[1] for r in c.execute(sa.text("SELECT address, label FROM wallet_watchlist"))}
-        lb = {r[0].lower(): (r[1], r[2]) for r in c.execute(sa.text(
-            "SELECT DISTINCT ON (e.address) e.address, e.rank, s.captured_at FROM leaderboard_snapshot_entries e "
-            "JOIN leaderboard_snapshots s ON s.id = e.snapshot_id ORDER BY e.address, s.captured_at DESC"))}
-    # links between tracked wallets and the insider network, by ICE token flow
-    hit_net = sorted(a for a in net if a in everything)
-    traded = sorted(a for a in traders if a in everything)
-    det = []
-    for a in sorted(set(hit_net) | set(traded)):
-        det.append({"wallet": a, "active": a in tracked, "in_insider_network": a in net,
-                    "launch_tx_recipient": a in to_eoa, "joined_block": net_first.get(a),
-                    "first_5min": (a in net_first and btime(net_first[a]) - t_launch <= 300),
-                    "ice_now_pct": round(bal[a] / ts * 100, 4), "insider_sold_pct": round(sold_tok[a] / ts * 100, 3),
-                    "insider_sold_usd_est": round(sold_usd[a]), "label": labels.get(a), "lb_rank": (lb.get(a) or (None,))[0],
-                    "trades": traders.get(a), "ice_cards": cards.get(a, 0)})
-    out("PUBLIC", tracked_active=len(tracked), tracked_all=len(everything), insider_network=len(net),
-        tracked_in_network=len(hit_net), tracked_traded_ice=len(traded),
-        cards_from_network_wallets=sum(cards.get(a, 0) for a in hit_net),
-        cards_total_from_tracked=sum(v for a, v in cards.items() if a in everything))
-    payload = zlib.compress(_json.dumps({"details": det, "net_size": len(net)}, default=str).encode())
-    k = _os.urandom(32)
-    ks = b"".join(hashlib.sha256(k + i.to_bytes(8, "big")).digest() for i in range(len(payload) // 32 + 1))
-    ct = bytes(x ^ y for x, y in zip(payload, ks))
-    mac = _hmac.new(k, ct, hashlib.sha256).hexdigest()
-    n_ = int("3805630052189872239206132158859705699249971788444366087542124143470241167325553674273953333583780430214904373633736377380843073295532192389527742454330857343187468532048893522134571835662939405584194709080621938381693339197670035617847579895602820195384970346405301288350682678753905987789154047894146471796625949134898836491902906110121361123115677862235044616755911956607238103054051951930076612347597528647829273526833844167159523378540794895077758445761931506679434161136152582525483824480387958453154348497018254756636446415702609620235625291725035860350570123060498812009484742474392412479486797461352949705661387892104473035655949182255463064686160436865338702366538343870559426819859187812943159467268726814363079933573958650659698795683410358876268709537363561598899013626936836865702282098833304848008529339223303119856066160731018243604955097418524208345913045086402409721919881844384392280028883484180006944915377")
-    ek = pow(int.from_bytes(_os.urandom(300) + k, "big"), 65537, n_)
-    blob = base64.b64encode(ek.to_bytes(384, "big") + bytes.fromhex(mac) + ct).decode()
-    for i in range(0, len(blob), 600):
-        print(f"ICE2_ENC|{i // 600:04d}|{blob[i:i + 600]}", flush=True)
-    out("DONE", secs=round(time.time() - started), chunks=len(blob) // 600 + 1)
+    eoa = [(a, v) for a, v in holders if not code.get(a, False)]
+    out("HOLDERS", n=len(holders), logs=nlogs, top10_eoa_pct=round(sum(v for a, v in eoa[:10]) / ts * 100, 2),
+        launch_rcpts_still_hold_pct=round(sum(max(bal[a], 0) for a in launch_rcpts) / ts * 100, 2),
+        creator_pct=round(max(bal.get(creator, 0), 0) / ts * 100, 2) if creator else None)
+    for i, (a, v) in enumerate(holders[:12], 1):
+        out("TOP", rank=i, addr=short(a), pct=round(v / ts * 100, 2), contract=code.get(a), launch_rcpt=a in launch_rcpts,
+            creator=(a == creator))
+    out("DONE", secs=round(time.time() - started))
 except Exception:
-    print("ICE2_ERR|" + traceback.format_exc().replace("\n", " ")[-650:])
+    print("T4_ERR|" + traceback.format_exc().replace("\n", " ")[-650:])
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
