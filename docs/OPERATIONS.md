@@ -624,6 +624,25 @@ After the recap, the **AI analyst** step wakes Claude (`claude-sonnet-5-5`). It 
 - **Failures.** An analyst failure never undoes the recap.
 - **The earlier analyst.** The Claude scheduled task (2026-12-01) is paused. Its files (`analysis/strategy.md`, `analysis/picks.jsonl`, `analysis/tools/`) stay on the branch as history.
 
+### Market dashboard (2026-12-07)
+
+The same run also rebuilds a **static market dashboard**: one HTML page with Apache ECharts, on the `reports` branch at `dashboard/index.html`. It covers the last `dashboard_days` days (7 by default).
+
+- **Collect.** `scripts/market_metrics.py` runs on the VPS exactly like the recap: uploaded over SSH, run once in a throwaway tracker container, database transactions read-only, `statement_timeout` 60 s. Its only network calls are Agora's public token list through the tracker's own market client. It prints one JSON document (`dashboard/metrics.json`, plus `dashboard/history/<date>-<HHMM>.json` per run).
+- **Render.** `scripts/render_dashboard.py` runs on the runner and writes the page. Tables and stat tiles are rendered in Python, so the numbers read even with scripts off. Every chart has a "Table" view.
+- **Panels.**
+  - Stat tiles: HYPE, chain 24 h volume, tracked sold ÷ bought, active tracked wallets, launches per day, share of launches now over $100K.
+  - Charts: HYPE hourly; 24 h volume by launchpad; tracked HYPE bought vs sold per day; active tracked wallets; launches per day by launchpad; cards per day; launch survival; the biggest 7-day moves of tokens older than the window.
+  - Tables: top 30 by market cap (7-day change, trend, tracked buyers/sellers and net HYPE, cards, product tier), new launches with drawdown from peak, product evidence tiers, and the tokens left out with the reason.
+- **Rankings drop distorted marks** (`market_metrics.exclusion`): Eleos tokens at the floor or not trading, any token with no trades in 24 h, holder counts far above trading (airdropped or spam holders), and trade counts driven by tiny bot trades.
+- **7-day change** comes from our own snapshots (Montra's when it has them). For a token younger than the window it is the change since launch, marked †.
+- **Product tiers** come from `docs/wiki/Product-evidence-tiers.md` (A live, B partial evidence, C claims only). Edit that table by hand; the analyst reads it too.
+- **ECharts** is vendored once per version from npm (`npm pack` checks the registry's integrity hash) as `dashboard/echarts-<version>.min.js`. The page loads nothing from third parties.
+- **Public by design.** The JSON holds token contract addresses and aggregates only. `assert_public_safe` refuses to print any other address, and API text (names, symbols) has embedded addresses shortened and is HTML-escaped.
+- **Viewing.** Turn on GitHub Pages once: Settings → Pages → Deploy from a branch → `reports`, folder `/`. The page is then at `https://<owner>.github.io/<repo>/dashboard/`. A `.nojekyll` file makes Pages serve the branch as plain files. Each run also attaches the page as the `market-dashboard` artifact (14 days) and puts the stat tiles on the run's Summary page.
+- **Inputs.** `dashboard` (on by default), `dashboard_days` (1–30), and `telegram` (off skips both Telegram posts, for trial runs).
+- **Failures.** The step continues on error: a failed dashboard never undoes the recap or blocks the analyst. A section that fails on the VPS (for example a slow query) leaves its panel empty and is listed at the top of the page.
+
 ## Consensus thresholds without a browser: `consensus-settings` (2026-12-01)
 
 `action=consensus-settings` changes the saved Consensus thresholds through the same validated, versioned save the onchainflow.app owner page uses:

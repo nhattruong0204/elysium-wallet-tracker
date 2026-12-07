@@ -16,6 +16,7 @@ Findings about tracked wallets, kept out of the issue tracker so they stay reada
 | Serial token launchers (rule, see the weekly review) | 41 this week | never alerted (automatic) |
 
 ## Scans
+- [Product evidence tiers: which top tokens have a working product (A live, B partial, C claims only); read by the market dashboard and the analyst](Product-evidence-tiers)
 - [Hot tokens review 2026-12-01: the 27 GMGN hot searches, their launchers and copycats, and what separates a healthy launch from a farm on 869 launches](Hot-tokens-review-2026-12-01)
 - [Serial launcher 0x0af5…cd69: 26 Montra launches from one funding wallet (2026-11-30)](Serial-launcher-0x0af5-2026-11-30)
 - [Token theses 2026-11-30: nine Montra tokens checked by hand, and the alert rules they shaped](Token-theses-2026-11-30)
