@@ -712,26 +712,22 @@ import time
 import traceback
 import zlib
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
 
 import sqlalchemy as sa
 
 from agora_tracker.dburl import resolve_database_url
 
-W0 = "2026-11-30T08:44:50+00:00"      # the window the cohort was defined on (7 d to 2026-12-07 08:44:50 UTC)
+W0 = "2026-11-30T08:44:50+00:00"
 W1 = "2026-12-07T08:44:50+00:00"
+LAUNCH = "0x9c73d179b2911e89a4edc47cfd78765990bc6761"
 T0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-ZERO_T = "0x" + "0" * 64
+ZERO = "0x" + "0" * 40
 started = time.time()
 notes = []
 
 
 def out(tag, **kw):
-    print(f"SN_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
-
-
-def ep(t):
-    return None if t is None else round(t.timestamp(), 1)
+    print(f"CP_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
 
 
 def seal(obj):
@@ -748,247 +744,136 @@ def seal(obj):
 try:
     from agora_tracker.config import load_config
     from agora_tracker.rpc import RpcClient
-    from agora_tracker.serial import archive_urls, funding_of
+    from agora_tracker.serial import _Patient, archive_urls, funding_of
     cfg = load_config("/config/config.yaml")
     eng = sa.create_engine(resolve_database_url(),
                            connect_args={"options": "-c default_transaction_read_only=on -c statement_timeout=180000"})
-    doc = {"window": [W0, W1]}
     with eng.connect() as c:
         q = lambda sql_, **p: c.execute(sa.text(sql_), p).all()  # noqa: E731
         tracked = {r[0] for r in q("""SELECT address FROM wallet_enrollment WHERE status='active'
                                       UNION SELECT address FROM wallet_watchlist WHERE removed_at IS NULL AND status='active'""")}
-        # ---- cohort, exactly as the dashboard defined it ----
-        tok = {r[0]: r[1] for r in q("""SELECT wallet, count(DISTINCT token) FROM trades
-                                         WHERE block_time > :a AND block_time <= :b GROUP BY wallet""", a=W0, b=W1)}
+        tok = {r[0]: r[1] for r in q("SELECT wallet, count(DISTINCT token) FROM trades WHERE block_time > :a AND block_time <= :b GROUP BY wallet", a=W0, b=W1)}
         sn = {r[0]: r[1] for r in q("""
-            WITH fb AS (SELECT wallet, token, min(block_time) t FROM trades WHERE kind='BUY'
-                        AND block_time > :a AND block_time <= :b GROUP BY wallet, token)
+            WITH fb AS (SELECT wallet, token, min(block_time) t FROM trades WHERE kind='BUY' AND block_time > :a AND block_time <= :b GROUP BY wallet, token)
             SELECT fb.wallet, count(*) FILTER (WHERE fb.t < p.launched_at + interval '60 seconds')
             FROM fb JOIN token_profiles p ON p.address=fb.token WHERE p.launched_at IS NOT NULL GROUP BY fb.wallet""", a=W0, b=W1)}
-        cohort = sorted(w for w in tracked if w in tok and sn.get(w, 0) / max(1, tok[w]) >= 0.6)
-        traders = sorted(w for w in tracked if w in tok and sn.get(w, 0) / max(1, tok[w]) < 0.2)
-        out("COHORT", tracked=len(tracked), active=len([w for w in tracked if w in tok]), snipers=len(cohort), traders=len(traders))
-        ci = {w: i for i, w in enumerate(cohort)}
-        C = list(cohort)
+        C = sorted(w for w in tracked if w in tok and sn.get(w, 0) / max(1, tok[w]) >= 0.6)
+        ci = {w: i for i, w in enumerate(C)}
+        # every self-launch position: first buy sent to the create+buy contract
+        rows = q("""
+            WITH b AS (SELECT DISTINCT ON (t.wallet, t.token) t.wallet, t.token, t.block_number, t.tx_hash, coalesce(t.hype_wei,0)::float/1e18 h
+                       FROM trades t JOIN transactions x ON x.chain_id=t.chain_id AND x.tx_hash=t.tx_hash
+                       WHERE t.wallet = ANY(CAST(:w AS text[])) AND t.kind='BUY' AND t.block_time > :a AND t.block_time <= :b
+                         AND lower(x.to_address) = :L ORDER BY t.wallet, t.token, t.block_number),
+                 s AS (SELECT wallet, token, min(block_number) b1, max(block_number) b2, sum(coalesce(hype_wei,0))::float/1e18 h, sum(qty)::float q
+                       FROM trades WHERE wallet = ANY(CAST(:w AS text[])) AND kind='SELL' AND block_time > :a AND block_time <= :b GROUP BY 1,2)
+            SELECT b.wallet, b.token, b.block_number, b.tx_hash, b.h, s.b1, s.b2, s.h, s.q FROM b JOIN s ON s.wallet=b.wallet AND s.token=b.token
+            ORDER BY b.wallet, b.block_number""", w=C, a=W0, b=W1, L=LAUNCH)
+        out("LAUNCHES", cohort=len(C), closed_launches=len(rows))
+    by_w = defaultdict(list)
+    for r in rows:
+        by_w[r[0]].append(r)
+    sample = []
+    for w, lst in by_w.items():                 # earliest, middle, latest closed launch of each wallet (+2 more for the 8 biggest)
+        n = len(lst)
+        idx = sorted({0, n // 2, n - 1} | ({n // 4, 3 * n // 4} if n >= 150 else set()))
+        sample += [lst[i] for i in idx if i < n]
 
-        # ---- wallet profiles (all-time) ----
-        prof = {}
-        for w, n, nb, ns, ft, lt, ntk, bh, sh in q("""
-            SELECT wallet, count(*), count(*) FILTER (WHERE kind='BUY'), count(*) FILTER (WHERE kind='SELL'),
-                   min(block_time), max(block_time), count(DISTINCT token),
-                   coalesce(sum(hype_wei) FILTER (WHERE kind='BUY'),0)::float/1e18, coalesce(sum(hype_wei) FILTER (WHERE kind='SELL'),0)::float/1e18
-            FROM trades WHERE wallet = ANY(CAST(:w AS text[])) GROUP BY wallet""", w=C):
-            prof[w] = {"trades": n, "buys": nb, "sells": ns, "first": ep(ft), "last": ep(lt), "tokens": ntk, "buy_hype": round(bh, 2), "sell_hype": round(sh, 2)}
-        for w, n, pnl, wins, est in q("""
-            SELECT r.wallet, count(*) FILTER (WHERE r.status='measured'), coalesce(sum(r.pnl_wei) FILTER (WHERE r.status='measured'),0)::float/1e18,
-                   count(*) FILTER (WHERE r.status='measured' AND r.pnl_wei>0), count(*) FILTER (WHERE r.status<>'measured')
-            FROM realized_pnl r WHERE r.wallet = ANY(CAST(:w AS text[])) GROUP BY r.wallet""", w=C):
-            prof.setdefault(w, {}).update({"all_closes": n, "all_pnl": round(pnl, 2), "all_wins": wins, "all_unmeasured": est})
-        for w, br, lr, ft in q("SELECT address, best_rank, last_rank, first_top_at FROM wallet_enrollment WHERE address = ANY(CAST(:w AS text[]))", w=C):
-            prof.setdefault(w, {}).update({"best_rank": br, "last_rank": lr, "first_top": ep(ft)})
-        for w, src, lab, added in q("SELECT address, source, label, added_at FROM wallet_watchlist WHERE address = ANY(CAST(:w AS text[]))", w=C):
-            prof.setdefault(w, {}).setdefault("watch", []).append([src, lab, ep(added)])
-        hours = defaultdict(lambda: [0] * 24)
-        for w, h, n in q("""SELECT wallet, extract(hour from block_time)::int, count(*) FROM trades WHERE wallet = ANY(CAST(:w AS text[]))
-                            AND block_time > :a AND block_time <= :b GROUP BY 1,2""", w=C, a=W0, b=W1):
-            hours[w][h] = n
-        doc["profiles"] = {w: prof.get(w, {}) for w in C}
-        doc["hours"] = {w: hours[w] for w in C}
-
-        # ---- per-trade rows in the window (cohort) ----
-        trs = q("""SELECT t.id, t.wallet, t.token, t.kind, t.qty::float, coalesce(t.hype_wei,0)::float/1e18, t.block_number, t.block_time, t.tx_hash,
-                          r.status, r.pnl_wei::float/1e18, x.from_address, x.to_address, x.effective_gas_price::float, x.fee_wei::float/1e18, x.nonce
-                   FROM trades t LEFT JOIN realized_pnl r ON r.trade_id=t.id
-                   LEFT JOIN transactions x ON x.chain_id=t.chain_id AND x.tx_hash=t.tx_hash
-                   WHERE t.wallet = ANY(CAST(:w AS text[])) AND t.block_time > :a AND t.block_time <= :b ORDER BY t.block_number, t.id""",
-                w=C, a=W0, b=W1)
-        out("TRADES", n=len(trs))
-        toks = sorted({r[2] for r in trs})
-        ti = {t: i for i, t in enumerate(toks)}
-        contracts = Counter()
-        rows = []
-        for (tid, w, t, kind, qty, hy, blk, bt, txh, st, pnl, frm, to, gp, fee, nonce) in trs:
-            to = (to or "").lower()
-            contracts[to] += 1
-            rows.append([ci[w], ti[t], kind[0], round(qty / 1e18, 4), round(hy, 5), blk, ep(bt), txh, st and st[0], None if pnl is None else round(pnl, 5),
-                         (frm or "").lower() == w, to, None if gp is None else round(gp / 1e9, 4), None if fee is None else round(fee, 7), nonce])
-        doc["trade_cols"] = ["w", "tok", "kind", "qty", "hype", "block", "t", "tx", "rstat", "pnl", "self_sent", "to", "gas_gwei", "fee_hype", "nonce"]
-        doc["trades"] = rows
-        doc["contracts"] = contracts.most_common(40)
-        # txs not sent by the wallet itself: who sent them
-        others = Counter((r[11] or "").lower() for r in trs if r[11] and r[11].lower() != r[1])
-        doc["foreign_senders"] = others.most_common(30)
-        # same tx, several cohort wallets
-        bytx = defaultdict(set)
-        for r in trs:
-            bytx[r[8]].add(r[1])
-        doc["shared_tx"] = [[h, sorted(ci[w] for w in ws)] for h, ws in bytx.items() if len(ws) > 1][:500]
-        out("TX", contracts=len(contracts), top_contract_share=round(contracts.most_common(1)[0][1] / max(1, len(trs)), 3) if contracts else 0,
-            foreign_sender_trades=sum(others.values()), shared_txs=len(doc["shared_tx"]))
-        # failed txs and total fees (all txs these wallets sent, by block range of the window)
-        if trs:
-            b0, b1 = trs[0][6], trs[-1][6]
-            doc["tx_stats"] = {r[0]: [r[1], r[2], round(r[3] or 0, 6)] for r in q("""
-                SELECT from_address, count(*), count(*) FILTER (WHERE status=0), sum(fee_wei)::float/1e18 FROM transactions
-                WHERE from_address = ANY(CAST(:w AS text[])) AND block_number BETWEEN :b0 AND :b1 GROUP BY 1""", w=C, b0=b0, b1=b1)}
-
-        # ---- relationships: transfers between cohort wallets, native HYPE senders ----
-        doc["token_moves"] = [[ci[r[0]], ci[r[1]], r[2], r[3], float(r[4]) / 1e18, r[5]] for r in q("""
-            SELECT from_address, to_address, token, block_number, amount, tx_hash FROM token_transfers
-            WHERE from_address = ANY(CAST(:w AS text[])) AND to_address = ANY(CAST(:w AS text[])) AND from_address <> to_address LIMIT 2000""", w=C)]
-        doc["native_in"] = [[r[0], ci.get(r[1]), float(r[2] or 0) / 1e18, r[3], r[4]] for r in q("""
-            SELECT from_address, to_address, value_wei, block_number, tx_hash FROM transactions
-            WHERE to_address = ANY(CAST(:w AS text[])) AND value_wei > 0 ORDER BY block_number LIMIT 3000""", w=C)]
-        doc["native_out"] = [[ci.get(r[0]), r[1], float(r[2] or 0) / 1e18, r[3], r[4]] for r in q("""
-            SELECT from_address, to_address, value_wei, block_number, tx_hash FROM transactions
-            WHERE from_address = ANY(CAST(:w AS text[])) AND value_wei > 0 AND to_address IS NOT NULL ORDER BY block_number LIMIT 6000""", w=C)]
-        out("REL", token_moves=len(doc["token_moves"]), native_in=len(doc["native_in"]), native_out=len(doc["native_out"]))
-
-        # ---- token features ----
-        T = []
-        for i in range(0, len(toks), 400):
-            ch = toks[i:i + 400]
-            P = {r[0]: r[1:] for r in q("SELECT address, symbol, launchpad, launched_at FROM token_profiles WHERE address = ANY(CAST(:t AS text[]))", t=ch)}
-            LF = {r[0]: r[1] for r in q("SELECT substr(key, 12), value FROM service_state WHERE key = ANY(CAST(:k AS text[]))", k=["launchfund:" + x for x in ch])}
-            AS = {r[0]: r[1:] for r in q("SELECT token, dev_buy_tokens::float, creator, block_number FROM ascend_launches WHERE token = ANY(CAST(:t AS text[]))", t=ch)}
-            MK = {r[0]: r[1:] for r in q("""
-                WITH s AS (SELECT token, source, mcap_hype::float m, captured_at FROM token_market_snapshots WHERE token = ANY(CAST(:t AS text[])) AND mcap_hype > 0),
-                     pick AS (SELECT token, CASE WHEN bool_or(source='montra') THEN 'montra' ELSE min(source) END src FROM s GROUP BY token)
-                SELECT s.token, (array_agg(s.m ORDER BY s.captured_at))[1], min(s.captured_at), max(s.m),
-                       (array_agg(s.captured_at ORDER BY s.m DESC))[1], (array_agg(s.m ORDER BY s.captured_at DESC))[1], max(s.captured_at)
-                FROM s JOIN pick ON pick.token=s.token AND pick.src=s.source GROUP BY s.token""", t=ch)}
-            for x in ch:
-                p, lf, a, m = P.get(x), LF.get(x) or {}, AS.get(x), MK.get(x)
-                T.append({"t": x, "sym": p[0] if p else None, "lp": p[1] if p else None, "launched": ep(p[2]) if p and p[2] else None,
-                          "creator": lf.get("creator"), "funder": lf.get("funder"), "fkind": lf.get("kind"), "service": bool(lf.get("service")),
-                          "funded_at": lf.get("funded_at"), "lf_launched": lf.get("launched_at"),
-                          "ascend_dev": a[0] / 1e18 if a else None, "ascend_creator": a[1] if a else None, "ascend_block": a[2] if a else None,
-                          "m_first": m[0] if m else None, "m_first_t": ep(m[1]) if m else None, "m_peak": m[2] if m else None,
-                          "m_peak_t": ep(m[3]) if m else None, "m_now": m[4] if m else None, "m_now_t": ep(m[5]) if m else None})
-        # creator history before each launch (how many earlier launches by the same creator, and how many died)
-        crs = sorted({x["creator"] for x in T if x["creator"]})
-        hist = defaultdict(list)
-        for i in range(0, len(crs), 300):
-            for cr, at, tk in q("""SELECT value->>'creator', (value->>'launched_at')::float, value->>'token' FROM service_state
-                                   WHERE key LIKE 'launchfund:%' AND value->>'creator' = ANY(CAST(:c AS text[]))""", c=crs[i:i + 300]):
-                hist[cr].append((at or 0, tk))
-        for x in T:
-            h = sorted(hist.get(x["creator"]) or [])
-            at = x["lf_launched"] or x["launched"] or 0
-            x["creator_prior"] = sum(1 for a, _ in h if a < at - 1)
-        doc["tokens"] = T
-        rate = q("SELECT hype_usd::float FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1")
-        doc["hype_usd"] = rate[0][0] if rate else None
-        out("TOKENS", n=len(T), with_creator=sum(1 for x in T if x["creator"]), with_snap=sum(1 for x in T if x["m_peak"]))
-
-        # ---- the rest of the tracked set on the same tokens (who were the counterparties?) ----
-        oth = defaultdict(list)
-        for i in range(0, len(toks), 300):
-            for t, w, kind, hy, bt in q("""SELECT token, wallet, kind, coalesce(hype_wei,0)::float/1e18, block_time FROM trades
-                                           WHERE token = ANY(CAST(:t AS text[])) AND NOT (wallet = ANY(CAST(:w AS text[])))
-                                           AND kind IN ('BUY','SELL') ORDER BY block_time""", t=toks[i:i + 300], w=C):
-                L = oth[ti[t]]
-                if len(L) < 60:
-                    L.append([kind[0], round(hy, 4), ep(bt), 1 if w in traders else 0])
-        doc["others"] = oth
-        out("OTHERS", tokens=len(oth), trades=sum(len(v) for v in oth.values()))
-
-    # ---- RPC: first funding of each wallet (archive), and block position of sampled snipe buys ----
     def client(urls):
         return RpcClient(urls, 10.0, 2, cfg.chain.rpc_batch_size, expected_chain_id=cfg.chain.chain_id)
-    rpc = client(cfg.chain.rpc_urls)
-    head = int(str(rpc.call("eth_blockNumber", [])), 16)
+    rpc = _Patient(client(cfg.chain.rpc_urls), (1.0, 3.0, 9.0), time.sleep)
+    toks_out = []
+    buyers_all = Counter()
+    buyer_tokens = defaultdict(set)
+    t_end = time.time() + 540
+    code_cache = {}
+
+    def is_contract(a):
+        if a not in code_cache:
+            try:
+                code_cache[a] = len(rpc.call("eth_getCode", [a, "latest"]) or "0x") > 2
+            except Exception:  # noqa: BLE001
+                code_cache[a] = None
+        return code_cache[a]
+
+    for (w, t, b0, txh, hb, s1, s2, hs, qs) in sample:
+        if time.time() > t_end:
+            notes.append("token sample cut at 540 s")
+            break
+        try:
+            logs = rpc.call("eth_getLogs", [{"address": t, "fromBlock": hex(b0), "toBlock": hex(s2 + 600), "topics": [T0]}]) or []
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"logs {type(e).__name__}")
+            continue
+        ev = [(int(lg["blockNumber"], 16), int(lg["logIndex"], 16), ("0x" + lg["topics"][1][-40:]).lower(), ("0x" + lg["topics"][2][-40:]).lower(),
+               int(lg["data"], 16), lg["transactionHash"]) for lg in logs]
+        ev.sort()
+        frm = Counter(f for _, _, f, to, _, _ in ev if f not in (ZERO, w))
+        pool = None
+        for a, _ in frm.most_common(4):
+            if is_contract(a):
+                pool = a
+                break
+        buyers = {}
+        for blk, li, f, to, amt, h in ev:
+            if f == pool and to not in (w, ZERO, pool):
+                b = buyers.setdefault(to, {"first": blk, "n": 0, "amt": 0, "sold": 0, "txs": set()})
+                b["n"] += 1
+                b["amt"] += amt
+                b["txs"].add(h)
+            if to == pool and f in buyers:
+                buyers[f]["sold"] += amt
+        supply = sum(amt for _, _, f, _, amt, _ in ev if f == ZERO) or None
+        recs = []
+        for a, b in buyers.items():
+            buyers_all[a] += 1
+            buyer_tokens[a].add(t)
+            recs.append({"a": a, "dblk": b["first"] - b0, "before_exit": b["first"] < s1, "n": b["n"],
+                         "share": round(b["amt"] / supply, 6) if supply else None, "sold_share": round(b["sold"] / max(1, b["amt"]), 3),
+                         "cohort": a in ci})
+        toks_out.append({"w": ci[w], "t": t, "b0": b0, "exit_first": s1 - b0, "exit_last": s2 - b0, "cost": round(hb, 3), "proceeds": round(hs, 3),
+                         "pool": pool, "pool_contract": pool is not None, "supply": supply, "nbuyers": len(recs),
+                         "nbuyers_before_exit": sum(1 for x in recs if x["before_exit"]), "buyers": recs, "nlogs": len(ev)})
+    out("SAMPLE", tokens=len(toks_out), distinct_buyers=len(buyers_all),
+        buyers_in_cohort=sum(1 for a in buyers_all if a in ci), repeat_buyers_5plus=sum(1 for a, n in buyers_all.items() if n >= 5))
+    # profile the most frequent buyers
+    top = [a for a, _ in buyers_all.most_common(60)]
+    prof = {}
+    for a in top:
+        try:
+            prof[a] = {"contract": is_contract(a), "nonce": int(str(rpc.call("eth_getTransactionCount", [a, "latest"])), 16),
+                       "bal": int(str(rpc.call("eth_getBalance", [a, "latest"])), 16) / 1e18, "tokens": len(buyer_tokens[a])}
+        except Exception as e:  # noqa: BLE001
+            prof[a] = {"err": type(e).__name__}
+    # funding: retry the cohort's untraced wallets, then the top buyers' funders, patiently
     fund = {}
     try:
         arch = archive_urls(cfg.chain.rpc_urls, client)
-        out("ARCHIVE", endpoints=len(arch))
         if arch:
-            ar = client(arch)
-            t_end = time.time() + 420
-            for w in C:
-                if time.time() > t_end:
-                    notes.append("funding trace cut at 420 s")
+            ar = _Patient(client(arch), (2.0, 6.0, 15.0), time.sleep)
+            head = int(str(ar.call("eth_blockNumber", [])), 16)
+            t_f = time.time() + 480
+            for a in C + top[:25]:
+                if time.time() > t_f:
+                    notes.append("funding cut at 480 s")
                     break
                 try:
-                    fund[w] = funding_of(ar, w, None, head)
+                    fund[a] = funding_of(ar, a, None, head, pause=lambda: time.sleep(0.15))
                 except Exception as e:  # noqa: BLE001
-                    fund[w] = {"kind": "error", "err": type(e).__name__}
-            # second hop: who funded the funders (only distinct funders, bounded)
-            hop2 = {}
-            for f in sorted({v.get("funder") for v in fund.values() if v.get("funder")}):
-                if time.time() > t_end + 120 or len(hop2) >= 25:
-                    break
-                try:
-                    hop2[f] = funding_of(ar, f, None, head)
-                except Exception as e:  # noqa: BLE001
-                    hop2[f] = {"kind": "error", "err": type(e).__name__}
-            doc["funding_hop2"] = hop2
+                    fund[a] = {"kind": "error", "err": type(e).__name__}
     except Exception as e:  # noqa: BLE001
         notes.append(f"archive {type(e).__name__}")
-    doc["funding"] = fund
-    out("FUNDING", traced=len(fund), transfer=sum(1 for v in fund.values() if v.get("kind") == "transfer"),
-        distinct_funders=len({v.get("funder") for v in fund.values() if v.get("funder")}))
-
-    exec_rows = []
-    tinfo = {x["t"]: x for x in doc["tokens"]}
-    t_end = time.time() + 480
-    by_w = defaultdict(list)
-    for r in doc["trades"]:
-        if r[2] == "B":
-            by_w[r[0]].append(r)
-    for wi, lst in by_w.items():
-        seen = set()
-        picks = []
-        for r in lst:                       # first buy per token, launched tokens only, earliest first
-            tk = toks[r[1]]
-            if tk in seen or not (tinfo.get(tk) or {}).get("launched"):
-                continue
-            seen.add(tk)
-            if r[6] - tinfo[tk]["launched"] <= 120:
-                picks.append(r)
-        step = max(1, len(picks) // 6)
-        for r in picks[::step][:6]:
-            if time.time() > t_end:
-                break
-            tk = toks[r[1]]
-            try:
-                tx = rpc.call("eth_getTransactionByHash", [r[7]]) or {}
-                lag = max(0.0, r[6] - tinfo[tk]["launched"])
-                lo = max(1, r[5] - int(lag * 10) - 400)
-                logs = rpc.call("eth_getLogs", [{"address": tk, "fromBlock": hex(lo), "toBlock": hex(r[5]), "topics": [T0]}]) or []
-                mint = [lg for lg in logs if lg["topics"][1] == ZERO_T]
-                mb = int(mint[0]["blockNumber"], 16) if mint else None
-                mtx = mint[0]["transactionHash"] if mint else None
-                order = []
-                for lg in logs:
-                    h = lg["transactionHash"]
-                    if h not in order:
-                        order.append(h)
-                rank = order.index(r[7]) if r[7] in order else None
-                launch_rank = order.index(mtx) if mtx in order else None
-                exec_rows.append({"w": wi, "tok": r[1], "tx": r[7], "block": r[5], "mint_block": mb, "mint_tx": mtx,
-                                  "blocks_after_mint": (r[5] - mb) if mb else None,
-                                  "txs_before": (rank - launch_rank) if rank is not None and launch_rank is not None else None,
-                                  "same_tx_as_mint": r[7] == mtx, "idx": tx.get("transactionIndex"), "type": tx.get("type"),
-                                  "sel": (tx.get("input") or "")[:10], "to": (tx.get("to") or "").lower(), "from": (tx.get("from") or "").lower(),
-                                  "prio": tx.get("maxPriorityFeePerGas"), "maxfee": tx.get("maxFeePerGas"), "gasprice": tx.get("gasPrice"),
-                                  "gas": tx.get("gas"), "value": tx.get("value"), "window_lo": lo})
-            except Exception as e:  # noqa: BLE001
-                notes.append(f"exec {type(e).__name__}")
-    doc["exec"] = exec_rows
-    out("EXEC", sampled=len(exec_rows), same_tx_as_mint=sum(1 for x in exec_rows if x["same_tx_as_mint"]),
-        first_block=sum(1 for x in exec_rows if x["blocks_after_mint"] == 0))
-    doc["wallets"] = C
-    doc["traders_n"] = len(traders)
-    doc["notes"] = notes
-    doc["generated"] = datetime.now(timezone.utc).isoformat()
+    out("FUNDING", traced=len(fund), ok=sum(1 for v in fund.values() if v.get("kind") == "transfer"),
+        cohort_ok=sum(1 for a in C if (fund.get(a) or {}).get("kind") == "transfer"))
+    doc = {"wallets": C, "tokens": toks_out, "buyer_counts": buyers_all.most_common(400), "buyer_profiles": prof,
+           "funding": fund, "notes": notes, "secs": round(time.time() - started)}
     blob = seal(doc)
     for i in range(0, len(blob), 600):
-        print(f"SN_ENC|{i // 600:05d}|{blob[i:i + 600]}", flush=True)
+        print(f"CP_ENC|{i // 600:05d}|{blob[i:i + 600]}", flush=True)
     out("DONE", secs=round(time.time() - started), chunks=len(blob) // 600 + 1, notes=len(notes))
 except Exception as e:
     fr = traceback.extract_tb(e.__traceback__)[-1]
-    print(f"SN_ERR|{type(e).__name__} at line {fr.lineno}")     # no message: it could hold an address
+    print(f"CP_ERR|{type(e).__name__} at line {fr.lineno}")
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
