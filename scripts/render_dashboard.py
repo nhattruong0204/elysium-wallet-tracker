@@ -255,8 +255,11 @@ def render(m: dict, tiers: dict[str, Tier], *, echarts_src: str, links: dict[str
          f"{num(sv.get('peaked_gt_100k'))} peaked above $100K; {num(sv.get('down_80_from_peak'))} are down 80%+ from their peak."),
         ("movers", "Biggest 7-day moves, tokens older than the window", "Market cap ≥ $50K; change from our own snapshots."),
     ]
+    cd = chart_data(m)
+    heights = {"movers": max(300, 24 * len(cd["gainers"] + cd["losers"]) + 60)}   # one label per bar
     panel_html = "".join(f'<section class="card"><h2>{esc(t)}</h2><p class="sub">{esc(s)}</p>'
-                         f'<div class="chart" id="c-{k}" role="img" aria-label="{esc(t)}"></div></section>'
+                         f'<div class="chart" id="c-{k}" role="img" aria-label="{esc(t)}" '
+                         f'style="height:{heights.get(k, 300)}px"></div></section>'
                          for k, t, s in panels)
     return PAGE.format(
         days=m.get("window_days"), gen_utc=gen.strftime("%Y-%m-%d %H:%M UTC"),
@@ -265,7 +268,7 @@ def render(m: dict, tiers: dict[str, Tier], *, echarts_src: str, links: dict[str
         top=top_table(m.get("top") or [], tiers), top_n=len(m.get("top") or []),
         new=new_table(new_rows) if new_rows else '<p class="muted">No new launches in the ranking.</p>',
         tiers=tier_table(tiers, by_addr), excluded=excluded or "<li>None.</li>",
-        universe=num(m.get("universe_size")), echarts=esc(echarts_src), data=safe_json(chart_data(m)),
+        universe=num(m.get("universe_size")), echarts=esc(echarts_src), data=safe_json(cd),
         hype=f"{m.get('hype_usd', 0):,.2f}")
 
 
@@ -458,7 +461,7 @@ footer {{ margin-top:28px; color:var(--ink2); font-size:12.5px; }}
     mk("c-padvol", {{
       legend: {{ show: false }},
       tooltip: Object.assign({{}}, base.tooltip, {{ trigger: "item", valueFormatter: usd }}),
-      grid: Object.assign({{}}, base.grid, {{ top: 28 }}),
+      grid: Object.assign({{}}, base.grid, {{ top: 28, right: 64 }}),
       xAxis: val(usd), yAxis: cat(D.padVol.map(function (p) {{ return p[0]; }}).reverse()),
       series: [{{ name: "24h volume", type: "bar", barMaxWidth: 18, data: D.padVol.map(function (p) {{ return p[1]; }}).reverse(),
                  itemStyle: {{ color: S[0], borderRadius: [0, 4, 4, 0] }},
@@ -493,7 +496,7 @@ footer {{ margin-top:28px; color:var(--ink2); font-size:12.5px; }}
       legend: {{ show: false }},
       tooltip: Object.assign({{}}, base.tooltip, {{ trigger: "item",
         formatter: function (p) {{ return p.name + ": " + n0(p.value) + " launches (" + (p.value / svTotal * 100).toFixed(1) + "%)"; }} }}),
-      grid: Object.assign({{}}, base.grid, {{ top: 28 }}),
+      grid: Object.assign({{}}, base.grid, {{ top: 28, right: 96 }}),
       xAxis: val(null), yAxis: cat(D.survival.map(function (s) {{ return s[0]; }})),
       series: [{{ type: "bar", barMaxWidth: 24, data: D.survival.map(function (s, i) {{
                   return {{ value: s[1], itemStyle: {{ color: ord[i], borderRadius: [0, 4, 4, 0] }} }}; }}),
@@ -509,7 +512,8 @@ footer {{ margin-top:28px; color:var(--ink2); font-size:12.5px; }}
       tooltip: Object.assign({{}}, base.tooltip, {{ trigger: "item",
         formatter: function (p) {{ var m = movers[p.dataIndex]; return m.sym + ": " + (m.v > 0 ? "+" : "") + m.v.toFixed(1) + "% · " + usd(m.mcap); }} }}),
       grid: Object.assign({{}}, base.grid, {{ top: 28 }}),
-      xAxis: val(function (v) {{ return v + "%"; }}), yAxis: cat(movers.map(function (m) {{ return m.sym; }})),
+      xAxis: val(function (v) {{ return v + "%"; }}),
+      yAxis: cat(movers.map(function (m) {{ return m.sym; }}), {{ axisLabel: {{ color: ink2, interval: 0 }} }}),
       series: [{{ type: "bar", barMaxWidth: 14, data: movers.map(function (m) {{
                   return {{ value: m.v, itemStyle: {{ color: m.v >= 0 ? pos : neg, borderRadius: m.v >= 0 ? [0, 4, 4, 0] : [4, 0, 0, 4] }} }}; }}) }}]
     }});
