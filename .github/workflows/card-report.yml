@@ -18,6 +18,8 @@ name: card-report
 # container with read-only database transactions. The report never reaches this job's (public)
 # log; only its size does. Uses the same VPS_* secrets as the deploy workflow.
 on:
+  push:
+    branches: [dashboard-trial]     # TRIAL ONLY: never merge this branch
   workflow_dispatch:
     inputs:
       hours:
@@ -228,7 +230,7 @@ jobs:
       - name: Send the recap to the Consensus group
         # A short phone-sized summary (top rows + buttons for the report and the index) through the Consensus
         # bot. A Telegram failure is reported but does not undo the published report.
-        if: steps.publish.outputs.published == '1' && inputs.telegram != false
+        if: steps.publish.outputs.published == '1' && inputs.telegram != false && github.event_name != 'push'
         continue-on-error: true
         env:
           TG_TOKEN: ${{ secrets.CONSENSUS_TG_BOT_TOKEN }}
@@ -321,7 +323,7 @@ jobs:
         # memory and the last runs of the session, and its code-scored track record; it writes the
         # briefing under analysis/. A failure here never undoes the recap.
         id: analyst
-        if: steps.publish.outputs.stamp != '' && inputs.analyst != false
+        if: steps.publish.outputs.stamp != '' && inputs.analyst != false && github.event_name != 'push'
         continue-on-error: true
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || secrets.NTHROPIC_API_KEY }}
@@ -383,7 +385,7 @@ jobs:
           echo "done=1" >> "$GITHUB_OUTPUT"
 
       - name: Send the briefing to the Consensus group
-        if: steps.analyst.outputs.done == '1' && inputs.telegram != false
+        if: steps.analyst.outputs.done == '1' && inputs.telegram != false && github.event_name != 'push'
         continue-on-error: true
         env:
           TG_TOKEN: ${{ secrets.CONSENSUS_TG_BOT_TOKEN }}
