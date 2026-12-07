@@ -98,7 +98,9 @@ class Section:
             log.info("%s: ok in %.1f s", name, time.monotonic() - t0)
             return out
         except Exception as e:  # noqa: BLE001 - one broken panel must not blank the page
-            log.warning("%s failed: %s", name, type(e).__name__)
+            # the message helps debugging; addresses in it are shortened (the log is public)
+            msg = _HEX40.sub(lambda m: m.group(0)[:6] + "…", str(e)).replace("\n", " ")[:160]
+            log.warning("%s failed: %s: %s", name, type(e).__name__, msg)
             self.notes.append(f"{name} unavailable ({type(e).__name__})")
             return default
 
