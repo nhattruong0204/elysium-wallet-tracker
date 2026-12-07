@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Elysium market · last 7 days</title>
+<style>
+:root {
+  color-scheme: dark;
+  --page:#0b0b0b; --surface:#191919; --ink:#efefef; --ink2:#9c9c9c; --grid:#303030; --axis:#474747;
+  --ring:rgba(255,255,255,0.10); --up:#53c556; --down:#eb6263;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b;
+  --pos:#338ced; --neg:#eb6263; --o1:#1757ac; --o2:#338ced; --o3:#84b9f3;
+  --tA:#338ced; --tB:#1b64be; --tC:#0e3d7e;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --page:#f9f9f9; --surface:#ffffff; --ink:#191919; --ink2:#666666; --grid:#e7e7e7; --axis:#c2c2c2;
+    --ring:rgba(11,11,11,0.10); --up:#006c10; --down:#c73536;
+    --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac;
+    --pos:#257de0; --neg:#ec4647; --o1:#84b9f3; --o2:#338ced; --o3:#1757ac;
+    --tA:#1b64be; --tB:#519ced; --tC:#9dc8f7;
+  }
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--page); color:var(--ink); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+main { max-width:1280px; margin:0 auto; padding:24px 20px 48px; }
+header h1 { font-size:22px; margin:0 0 4px; font-weight:650; }
+.muted, .sub { color:var(--ink2); }
+.sub { font-size:12.5px; margin:2px 0 10px; }
+a { color:var(--s1); text-decoration:none; } a:hover { text-decoration:underline; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin:20px 0; }
+.tile, .card { background:var(--surface); border:1px solid var(--ring); border-radius:10px; }
+.tile { padding:14px 16px; }
+.tile .lab { color:var(--ink2); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+.tile .val { font-size:26px; font-weight:650; margin:4px 0 2px; }
+.tile .sub { margin:0; }
+.charts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,560px),1fr)); gap:16px; }
+.card { padding:16px 18px; }
+.card h2, section > h2 { font-size:15px; margin:0; font-weight:620; }
+.chart { height:300px; width:100%; }
+section.wide { margin-top:16px; overflow-x:auto; }
+table.grid { border-collapse:collapse; width:100%; font-size:13px; }
+.grid th, .grid td { padding:7px 8px; border-bottom:1px solid var(--grid); text-align:left; white-space:nowrap; }
+.grid td:nth-last-child(2):not(.n) { white-space:normal; }
+.grid th { color:var(--ink2); font-weight:560; position:sticky; top:0; background:var(--surface); }
+.sortable th { cursor:pointer; } .sortable th:hover { color:var(--ink); }
+.n { text-align:right !important; font-variant-numeric:tabular-nums; }
+.up { color:var(--up); } .down { color:var(--down); } .flat { color:var(--ink2); }
+.tok b { color:var(--ink); }
+.chip { margin-left:6px; font-size:11px; color:var(--ink2); border:1px solid var(--ring); border-radius:999px; padding:0 6px; }
+.tier { display:inline-block; font-size:11.5px; font-weight:600; border-radius:999px; padding:1px 8px; color:#fff; }
+.tA { background:var(--tA); } .tB { background:var(--tB); } .tC { background:var(--tC); }
+.tC { color:var(--ink); } .tx { background:transparent; color:var(--ink2); border:1px solid var(--ring); }
+.spark polyline { fill:none; stroke:var(--s1); stroke-width:1.6; } .spark circle { fill:var(--s1); }
+.notes { background:var(--surface); border:1px solid var(--s4); border-radius:8px; padding:10px 28px; }
+h3 { font-size:14px; margin:18px 0 8px; }
+details { margin-top:16px; } summary { cursor:pointer; color:var(--ink2); }
+footer { margin-top:28px; color:var(--ink2); font-size:12.5px; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Elysium market · last 7 days</h1>
+  <div class="muted">Generated 2026-12-07 08:03 UTC (07 Dec 15:03 UTC+7) · HYPE $62.27 · <a href="https://github.com/nhattruong0204/elysium-wallet-tracker/blob/reports/reports/latest.md" rel="noopener noreferrer">Latest recap</a> · <a href="https://github.com/nhattruong0204/elysium-wallet-tracker/blob/reports/analysis/latest.md" rel="noopener noreferrer">AI briefing</a> · <a href="https://github.com/nhattruong0204/elysium-wallet-tracker/blob/reports/dashboard/metrics.json" rel="noopener noreferrer">Metrics JSON</a></div>
+</header>
+<ul class="notes"><li>token MONTRA unavailable (TypeError)</li><li>token ICE unavailable (TypeError)</li><li>token POCKET unavailable (TypeError)</li><li>token LiquidV unavailable (TypeError)</li><li>token LONGCAT unavailable (TypeError)</li><li>token YTR unavailable (TypeError)</li><li>token HI unavailable (TypeError)</li><li>token UNSEEN unavailable (TypeError)</li><li>token PORTED unavailable (TypeError)</li><li>token e/acc unavailable (TypeError)</li><li>token Troy unavailable (TypeError)</li><li>token EACCAT unavailable (TypeError)</li><li>token TAIL unavailable (TypeError)</li><li>token VOLTA unavailable (TypeError)</li><li>token NUM unavailable (TypeError)</li><li>token LEASH unavailable (TypeError)</li><li>token HERMES unavailable (TypeError)</li><li>token HYDE unavailable (TypeError)</li><li>token CORPUS unavailable (TypeError)</li><li>token EVERMOR unavailable (TypeError)</li><li>token CHAMELEON unavailable (TypeError)</li><li>token HMT unavailable (TypeError)</li><li>token KURVO unavailable (TypeError)</li><li>token QUOTED unavailable (TypeError)</li><li>token TANGENT unavailable (TypeError)</li><li>token PANTHEON unavailable (TypeError)</li><li>token HYPEPE unavailable (TypeError)</li><li>token AGORA unavailable (TypeError)</li><li>token AGI unavailable (TypeError)</li><li>token WORKIE unavailable (TypeError)</li><li>token MAXIMUS unavailable (TypeError)</li><li>token INDEX unavailable (TypeError)</li><li>token burn unavailable (TypeError)</li><li>token HYDRA unavailable (TypeError)</li><li>token AEGIS unavailable (TypeError)</li><li>token PERP unavailable (TypeError)</li><li>token MONETA unavailable (TypeError)</li><li>token VOID unavailable (TypeError)</li><li>token SMOOR unavailable (TypeError)</li><li>token JELLY unavailable (TypeError)</li><li>token EGG unavailable (TypeError)</li><li>token GLITCH unavailable (TypeError)</li><li>token BALLAST unavailable (TypeError)</li><li>token TESTICLES unavailable (TypeError)</li><li>hype unavailable (TypeError)</li><li>tracked flow unavailable (TypeError)</li><li>launches unavailable (TypeError)</li><li>cards unavailable (TypeError)</li><li>survival unavailable (TypeError)</li></ul>
+<div class="tiles"><div class="tile"><div class="lab">HYPE</div><div class="val">$62.27</div><div class="sub">– over 7 d</div></div><div class="tile"><div class="lab">Chain DEX volume, 24h</div><div class="val">$6.1M</div><div class="sub">all launchpads, Agora</div></div><div class="tile"><div class="lab">Tracked sold ÷ bought</div><div class="val">–</div><div class="sub">0 vs 0 HYPE, full days</div></div><div class="tile"><div class="lab">Active tracked wallets</div><div class="val">0</div><div class="sub">last full day; peak 0</div></div><div class="tile"><div class="lab">Launches per day</div><div class="val">0</div><div class="sub">last full day; window avg 0</div></div><div class="tile"><div class="lab">Launches now &gt; $100K</div><div class="val">–</div><div class="sub"></div></div></div>
+<div class="charts"><section class="card"><h2>HYPE price (USD, hourly)</h2><p class="sub">Every Elysium token is priced in HYPE, so this moves all of them.</p><div class="chart" id="c-hype" role="img" aria-label="HYPE price (USD, hourly)"></div></section><section class="card"><h2>Chain DEX volume by launchpad, last 24 h</h2><p class="sub">Agora&#x27;s per-launchpad totals, in USD.</p><div class="chart" id="c-padvol" role="img" aria-label="Chain DEX volume by launchpad, last 24 h"></div></section><section class="card"><h2>Tracked wallets: HYPE bought vs sold per day</h2><p class="sub">Sales include profit-taking on earlier buys.</p><div class="chart" id="c-flow" role="img" aria-label="Tracked wallets: HYPE bought vs sold per day"></div></section><section class="card"><h2>Active tracked wallets per day</h2><p class="sub">Tracked wallets with at least one decoded trade.</p><div class="chart" id="c-wallets" role="img" aria-label="Active tracked wallets per day"></div></section><section class="card"><h2>New launches per day</h2><p class="sub">By launchpad; Eleos launches in bulk.</p><div class="chart" id="c-launches" role="img" aria-label="New launches per day"></div></section><section class="card"><h2>Alert cards sent per day</h2><p class="sub">Trade cards and paper-book cards.</p><div class="chart" id="c-cards" role="img" aria-label="Alert cards sent per day"></div></section><section class="card"><h2>Launch survival: – launches in the window, market cap now</h2><p class="sub">– peaked above $100K; – are down 80%+ from their peak.</p><div class="chart" id="c-survival" role="img" aria-label="Launch survival: – launches in the window, market cap now"></div></section><section class="card"><h2>Biggest 7-day moves, tokens older than the window</h2><p class="sub">Market cap ≥ $50K; change from our own snapshots.</p><div class="chart" id="c-movers" role="img" aria-label="Biggest 7-day moves, tokens older than the window"></div></section></div>
+
+<section class="card wide">
+  <h2>Top 30 tokens by market cap</h2>
+  <p class="sub">Chosen from Agora's 467 busiest and largest tokens, minus stale or distorted marks (listed at the bottom).
+  7d: change over the window from our own snapshots; † = the token is younger than the window, so it's the change since launch.
+  Tracked = the wallets this bot follows. Click a column to sort.</p>
+  <table class="grid sortable"><thead><tr><th>#</th><th>Token</th><th>Product</th><th class=n>Market cap</th><th class=n>24h</th><th class=n>7d</th><th>7d trend</th><th class=n>Vol 7d</th><th class=n>Holders</th><th class=n title='tracked wallets that bought / sold in the window'>Tracked b / s</th><th class=n title='tracked HYPE bought minus sold'>Tracked net</th><th class=n>Cards</th></tr></thead><tbody><tr><td class=n>1</td><td class="tok"><a href="https://montramarkets.xyz/token/0x063f7cc5339f92a5fd7baf3d22233044fda1f327" rel="noopener noreferrer"><b>MONTRA</b> <span class="muted">Montra</span></a><span class="chip">montra</span></td><td><span class="tier tA" title="Elysium&#x27;s main launchpad; about two-thirds of chain DEX volume runs through its pools; our tracker reads its public API (checked 2026-12-07)">A · live</span></td><td class=n>$18.8M</td><td class="n down">−14.4%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$1.1M</td><td class=n>12,638</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>2</td><td class="tok"><b>ICE</b> <span class="muted">Iceberg</span><span class="chip">ascend</span></td><td><span class="tier tx" title="not rated yet">unrated</span></td><td class=n>$3.3M</td><td class="n down">−9.4%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$937K</td><td class=n>–</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>3</td><td class="tok"><b>POCKET</b> <span class="muted">Pocket Perps</span><span class="chip">ascend</span></td><td><span class="tier tA" title="Pocket Perps: a live Hyperliquid perps app (trades from the user&#x27;s own wallet, cannot withdraw), listed by third parties (checked 2026-12-07)">A · live</span></td><td class=n>$2.6M</td><td class="n up">+0.2%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$1.0M</td><td class=n>–</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>4</td><td class="tok"><a href="https://montramarkets.xyz/token/0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d" rel="noopener noreferrer"><b>LiquidV</b></a><span class="chip">montra</span></td><td><span class="tier tB" title="Vault-backed tokens tracking Hyperliquid strategies; listed by a third party (checked 2026-12-07)">B · partial</span></td><td class=n>$1.5M</td><td class="n down">−15.7%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$915K</td><td class=n>4,778</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>5</td><td class="tok"><a href="https://montramarkets.xyz/token/0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6" rel="noopener noreferrer"><b>LONGCAT</b></a><span class="chip">montra</span></td><td><span class="tier tx" title="not rated yet">unrated</span></td><td class=n>$1.2M</td><td class="n down">−11.8%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$651K</td><td class=n>3,396</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>6</td><td class="tok"><a href="https://montramarkets.xyz/token/0x5ebd8efb0ff0387702365ec0baccda20621f54eb" rel="noopener noreferrer"><b>YTR</b> <span class="muted">Yutori</span></a><span class="chip">montra</span></td><td><span class="tier tB" title="Yutori options (max-loss options built from perps); a third-party listing says its contracts are published on HyperEVM and Elysium (checked 2026-12-07)">B · partial</span></td><td class=n>$1.0M</td><td class="n down">−5.9%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$657K</td><td class=n>3,072</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>7</td><td class="tok"><b>HI</b> <span class="muted">Hyper Intelligence</span><span class="chip">ascend</span></td><td><span class="tier tB" title="Token of the HyperFlow trading and AI ecosystem; listed by a third party (checked 2026-12-07)">B · partial</span></td><td class=n>$988K</td><td class="n up">+8.1%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$136K</td><td class=n>–</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>8</td><td class="tok"><a href="https://montramarkets.xyz/token/0x6d1523348ad84210ee51d08676618ff5dd2b2819" rel="noopener noreferrer"><b>UNSEEN</b> <span class="muted">unseen</span></a><span class="chip">montra</span></td><td><span class="tier tC" title="Privacy infrastructure for perps; description only (checked 2026-12-07)">C · claims</span></td><td class=n>$946K</td><td class="n down">−2.9%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$643K</td><td class=n>4,017</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>9</td><td class="tok"><a href="https://montramarkets.xyz/token/0x21436b58f67724025a53c396f796dcd50c6d4f44" rel="noopener noreferrer"><b>PORTED</b> <span class="muted">Ported</span></a><span class="chip">montra</span></td><td><span class="tier tC" title="&quot;Hyperliquid, ported to Elysium&quot;; description only (checked 2026-12-07)">C · claims</span></td><td class=n>$583K</td><td class="n up">+5.8%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$602K</td><td class=n>1,592</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>10</td><td class="tok"><b>e/acc</b><span class="chip">ascend</span></td><td><span class="tier tx" title="not rated yet">unrated</span></td><td class=n>$550K</td><td class="n down">−23.4%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$386K</td><td class=n>–</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>11</td><td class="tok"><a href="https://montramarkets.xyz/token/0x597e37295e8ee74d55969def5007dd5afb3a6b2a" rel="noopener noreferrer"><b>Troy</b> <span class="muted">Troy Protocol</span></a><span class="chip">montra</span></td><td><span class="tier tC" title="Uniswap v4 hooks that trade on HyperCore; description only (checked 2026-12-07)">C · claims</span></td><td class=n>$508K</td><td class="n up">+5.6%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$429K</td><td class=n>2,193</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>12</td><td class="tok"><a href="https://montramarkets.xyz/token/0x32193afd14c53f12c45a4c04eca9f7ba98e3ec71" rel="noopener noreferrer"><b>EACCAT</b> <span class="muted">eaccat</span></a><span class="chip">montra</span></td><td><span class="tier tx" title="not rated yet">unrated</span></td><td class=n>$455K</td><td class="n down">−8.1%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$614K</td><td class=n>3,359</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>13</td><td class="tok"><a href="https://montramarkets.xyz/token/0xc6333959d096f151dee397ac56c9259a1127b870" rel="noopener noreferrer"><b>TAIL</b></a><span class="chip">montra</span></td><td><span class="tier tC" title="AI trading desk with public agent debates; description only (checked 2026-12-07)">C · claims</span></td><td class=n>$398K</td><td class="n down">−12.0%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$634K</td><td class=n>2,433</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>14</td><td class="tok"><b>VOLTA</b> <span class="muted">Volta</span><span class="chip">volta</span></td><td><span class="tier tA" title="Volta launchpad is live; tokens launch through it on Agora&#x27;s list (checked 2026-12-07)">A · live</span></td><td class=n>$367K</td><td class="n up">+4.2%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$349K</td><td class=n>–</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>15</td><td class="tok"><a href="https://montramarkets.xyz/token/0xe9c952cd198ff412113a465d34ff2c233f6f4ca1" rel="noopener noreferrer"><b>NUM</b> <span class="muted">Numpay</span></a><span class="chip">montra</span></td><td><span class="tier tC" title="Phone-number payments; description only (checked 2026-12-07)">C · claims</span></td><td class=n>$360K</td><td class="n down">−26.0%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$280K</td><td class=n>3,435</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>16</td><td class="tok"><a href="https://montramarkets.xyz/token/0x0d442948a8748f0296af853c85ec054d875c010f" rel="noopener noreferrer"><b>LEASH</b> <span class="muted">Leash</span></a><span class="chip">montra</span></td><td><span class="tier tC" title="&quot;Trust-first AI gateway&quot;; the ex-VeChain-dev claim is unverified (checked 2026-12-07)">C · claims</span></td><td class=n>$358K</td><td class="n down">−17.6%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$630K</td><td class=n>1,434</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>17</td><td class="tok"><a href="https://montramarkets.xyz/token/0x1de6dc5e51967671bbc85244a5ce29aef141b7d9" rel="noopener noreferrer"><b>HERMES</b> <span class="muted">Hermes</span></a><span class="chip">montra</span></td><td><span class="tier tC" title="Claims 500x to 1,000x perps (hermesliquid.xyz); description only, and the leverage claim is a red flag (checked 2026-12-07)">C · claims</span></td><td class=n>$335K</td><td class="n up">185×</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$491K</td><td class=n>1,226</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>18</td><td class="tok"><a href="https://montramarkets.xyz/token/0x594267928a0e4aa76e34ac441b116e01ff231df5" rel="noopener noreferrer"><b>HYDE</b></a><span class="chip">montra</span></td><td><span class="tier tC" title="Privacy for Hyperliquid and Elysium trading; description only (checked 2026-12-07)">C · claims</span></td><td class=n>$238K</td><td class="n down">−41.3%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$710K</td><td class=n>1,612</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>19</td><td class="tok"><a href="https://montramarkets.xyz/token/0xa0d3c65d7de62931c1a0cf62fb9bbdac7af29215" rel="noopener noreferrer"><b>CORPUS</b> <span class="muted">Corpus</span></a><span class="chip">montra</span></td><td><span class="tier tC" title="Network of autonomous agents; description only (checked 2026-12-07)">C · claims</span></td><td class=n>$229K</td><td class="n down">−8.0%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$529K</td><td class=n>1,872</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>20</td><td class="tok"><b>EVERMOR</b> <span class="muted">Evermor</span><span class="chip">evermor</span></td><td><span class="tier tA" title="Evermor launchpad is live; tokens launch through it on Agora&#x27;s list (checked 2026-12-07)">A · live</span></td><td class=n>$212K</td><td class="n down">−2.5%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$552K</td><td class=n>–</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>21</td><td class="tok"><a href="https://montramarkets.xyz/token/0xd662d66ec991a3eae4ecbda34327264c53d4cf38" rel="noopener noreferrer"><b>CHAMELEON</b></a><span class="chip">montra</span></td><td><span class="tier tx" title="not rated yet">unrated</span></td><td class=n>$209K</td><td class="n down">−27.0%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$453K</td><td class=n>3,534</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>22</td><td class="tok"><a href="https://montramarkets.xyz/token/0x21beed64a18aebcfa1ef256aaa8b06ed5499a7e6" rel="noopener noreferrer"><b>HMT</b> <span class="muted">HyperMomentum</span></a><span class="chip">montra</span></td><td><span class="tier tC" title="Pair trading &quot;backed by institutional grade data&quot;; description only (checked 2026-12-07)">C · claims</span></td><td class=n>$162K</td><td class="n down">−20.9%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$493K</td><td class=n>377</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>23</td><td class="tok"><a href="https://montramarkets.xyz/token/0x46e64ff6c5becd6af8bfcb9d79e2d64d13efb47f" rel="noopener noreferrer"><b>KURVO</b> <span class="muted">Kurvo Liquidity</span></a><span class="chip">montra</span></td><td><span class="tier tx" title="not rated yet">unrated</span></td><td class=n>$160K</td><td class="n up">+49.4%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$463K</td><td class=n>302</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>24</td><td class="tok"><b>QUOTED</b> <span class="muted">Quoted</span><span class="chip">quoted</span></td><td><span class="tier tx" title="not rated yet">unrated</span></td><td class=n>$155K</td><td class="n up">+21.6%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$328K</td><td class=n>–</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>25</td><td class="tok"><a href="https://montramarkets.xyz/token/0x5bc7c1f1afc2d1c51a0bdfc241cb525bc4b02fc9" rel="noopener noreferrer"><b>TANGENT</b> <span class="muted">Tangent</span></a><span class="chip">montra</span></td><td><span class="tier tB" title="Says it is live at tangent.it.com (hedged liquidity, RFQ, options); not verified from here (checked 2026-12-07)">B · partial</span></td><td class=n>$151K</td><td class="n down">−10.6%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$611K</td><td class=n>487</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>26</td><td class="tok"><a href="https://montramarkets.xyz/token/0x892723bf41f2e1af70adb1ff19036810888473a3" rel="noopener noreferrer"><b>PANTHEON</b> <span class="muted">Pantheon</span></a><span class="chip">montra</span></td><td><span class="tier tC" title="Perps on Elysium coins plus TradFi; description only (checked 2026-12-07)">C · claims</span></td><td class=n>$149K</td><td class="n down">−23.5%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$421K</td><td class=n>1,623</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>27</td><td class="tok"><a href="https://montramarkets.xyz/token/0x5dcfb191f0cdb853bac3a6a4385e160e779e377f" rel="noopener noreferrer"><b>HYPEPE</b> <span class="muted">Hypepe</span></a><span class="chip">montra</span></td><td><span class="tier tx" title="not rated yet">unrated</span></td><td class=n>$136K</td><td class="n up">+21.3%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$353K</td><td class=n>959</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>28</td><td class="tok"><b>AGORA</b> <span class="muted">Agora</span><span class="chip">kleos</span></td><td><span class="tier tA" title="Launchpad aggregator at agoradex.app; our tracker reads its public API every minute (checked 2026-12-07)">A · live</span></td><td class=n>$135K</td><td class="n up">+4.7%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$155K</td><td class=n>–</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>29</td><td class="tok"><a href="https://montramarkets.xyz/token/0x74f811f35134d73221e5491135e4c8f963316953" rel="noopener noreferrer"><b>AGI</b> <span class="muted">Agorian</span></a><span class="chip">montra</span></td><td><span class="tier tC" title="Inference marketplace; description only; trade count looks bot-driven (checked 2026-12-07)">C · claims</span></td><td class=n>$132K</td><td class="n up">+33.7%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$22.8K</td><td class=n>1,049</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr><tr><td class=n>30</td><td class="tok"><b>WORKIE</b><span class="chip">eleos</span></td><td><span class="tier tx" title="not rated yet">unrated</span></td><td class=n>$124K</td><td class="n up">+6,518.1%</td><td class="n flat">–</td><td><span class="muted">–</span></td><td class=n>$176K</td><td class=n>–</td><td class=n>– / –</td><td class='n flat'> HYPE</td><td class=n>–</td></tr></tbody></table>
+</section>
+
+<section class="card wide">
+  <h2>New launches in the ranking</h2>
+  <p class="sub">Younger than the window. "From peak" is the drawdown from the highest market cap we recorded.</p>
+  <p class="muted">No new launches in the ranking.</p>
+</section>
+
+<section class="card wide">
+  <h2>Product evidence tiers</h2>
+  <p class="sub">How much evidence there is that the product works, not a price call. Maintained by hand in the wiki page "Product evidence tiers".</p>
+  <h3><span class="tier tA" title=" (checked )">A · live</span> <span class="muted">5 tokens</span></h3><table class="grid"><thead><tr><th>Token</th><th class=n>Market cap</th><th class=n>7d</th><th class=n>Tracked net (HYPE)</th><th>Evidence</th><th>Checked</th></tr></thead><tbody><tr><td><b>MONTRA</b></td><td class=n>$18.8M</td><td class="n flat">–</td><td class=n>–</td><td>Elysium&#x27;s main launchpad; about two-thirds of chain DEX volume runs through its pools; our tracker reads its public API</td><td class=muted>2026-12-07</td></tr><tr><td><b>POCKET</b></td><td class=n>$2.6M</td><td class="n flat">–</td><td class=n>–</td><td>Pocket Perps: a live Hyperliquid perps app (trades from the user&#x27;s own wallet, cannot withdraw), listed by third parties</td><td class=muted>2026-12-07</td></tr><tr><td><b>VOLTA</b></td><td class=n>$367K</td><td class="n flat">–</td><td class=n>–</td><td>Volta launchpad is live; tokens launch through it on Agora&#x27;s list</td><td class=muted>2026-12-07</td></tr><tr><td><b>EVERMOR</b></td><td class=n>$212K</td><td class="n flat">–</td><td class=n>–</td><td>Evermor launchpad is live; tokens launch through it on Agora&#x27;s list</td><td class=muted>2026-12-07</td></tr><tr><td><b>AGORA</b></td><td class=n>$135K</td><td class="n flat">–</td><td class=n>–</td><td>Launchpad aggregator at agoradex.app; our tracker reads its public API every minute</td><td class=muted>2026-12-07</td></tr></tbody></table><h3><span class="tier tB" title=" (checked )">B · partial</span> <span class="muted">4 tokens</span></h3><table class="grid"><thead><tr><th>Token</th><th class=n>Market cap</th><th class=n>7d</th><th class=n>Tracked net (HYPE)</th><th>Evidence</th><th>Checked</th></tr></thead><tbody><tr><td><b>LiquidV</b></td><td class=n>$1.5M</td><td class="n flat">–</td><td class=n>–</td><td>Vault-backed tokens tracking Hyperliquid strategies; listed by a third party</td><td class=muted>2026-12-07</td></tr><tr><td><b>YTR</b></td><td class=n>$1.0M</td><td class="n flat">–</td><td class=n>–</td><td>Yutori options (max-loss options built from perps); a third-party listing says its contracts are published on HyperEVM and Elysium</td><td class=muted>2026-12-07</td></tr><tr><td><b>HI</b></td><td class=n>$988K</td><td class="n flat">–</td><td class=n>–</td><td>Token of the HyperFlow trading and AI ecosystem; listed by a third party</td><td class=muted>2026-12-07</td></tr><tr><td><b>TANGENT</b></td><td class=n>$151K</td><td class="n flat">–</td><td class=n>–</td><td>Says it is live at tangent.it.com (hedged liquidity, RFQ, options); not verified from here</td><td class=muted>2026-12-07</td></tr></tbody></table><h3><span class="tier tC" title=" (checked )">C · claims</span> <span class="muted">13 tokens</span></h3><table class="grid"><thead><tr><th>Token</th><th class=n>Market cap</th><th class=n>7d</th><th class=n>Tracked net (HYPE)</th><th>Evidence</th><th>Checked</th></tr></thead><tbody><tr><td><b>UNSEEN</b></td><td class=n>$946K</td><td class="n flat">–</td><td class=n>–</td><td>Privacy infrastructure for perps; description only</td><td class=muted>2026-12-07</td></tr><tr><td><b>PORTED</b></td><td class=n>$583K</td><td class="n flat">–</td><td class=n>–</td><td>&quot;Hyperliquid, ported to Elysium&quot;; description only</td><td class=muted>2026-12-07</td></tr><tr><td><b>Troy</b></td><td class=n>$508K</td><td class="n flat">–</td><td class=n>–</td><td>Uniswap v4 hooks that trade on HyperCore; description only</td><td class=muted>2026-12-07</td></tr><tr><td><b>TAIL</b></td><td class=n>$398K</td><td class="n flat">–</td><td class=n>–</td><td>AI trading desk with public agent debates; description only</td><td class=muted>2026-12-07</td></tr><tr><td><b>NUM</b></td><td class=n>$360K</td><td class="n flat">–</td><td class=n>–</td><td>Phone-number payments; description only</td><td class=muted>2026-12-07</td></tr><tr><td><b>LEASH</b></td><td class=n>$358K</td><td class="n flat">–</td><td class=n>–</td><td>&quot;Trust-first AI gateway&quot;; the ex-VeChain-dev claim is unverified</td><td class=muted>2026-12-07</td></tr><tr><td><b>HERMES</b></td><td class=n>$335K</td><td class="n flat">–</td><td class=n>–</td><td>Claims 500x to 1,000x perps (hermesliquid.xyz); description only, and the leverage claim is a red flag</td><td class=muted>2026-12-07</td></tr><tr><td><b>HYDE</b></td><td class=n>$238K</td><td class="n flat">–</td><td class=n>–</td><td>Privacy for Hyperliquid and Elysium trading; description only</td><td class=muted>2026-12-07</td></tr><tr><td><b>CORPUS</b></td><td class=n>$229K</td><td class="n flat">–</td><td class=n>–</td><td>Network of autonomous agents; description only</td><td class=muted>2026-12-07</td></tr><tr><td><b>HMT</b></td><td class=n>$162K</td><td class="n flat">–</td><td class=n>–</td><td>Pair trading &quot;backed by institutional grade data&quot;; description only</td><td class=muted>2026-12-07</td></tr><tr><td><b>PANTHEON</b></td><td class=n>$149K</td><td class="n flat">–</td><td class=n>–</td><td>Perps on Elysium coins plus TradFi; description only</td><td class=muted>2026-12-07</td></tr><tr><td><b>AGI</b></td><td class=n>$132K</td><td class="n flat">–</td><td class=n>–</td><td>Inference marketplace; description only; trade count looks bot-driven</td><td class=muted>2026-12-07</td></tr><tr><td><b>LETHE</b></td><td class=n>–</td><td class="n flat">–</td><td class=n>–</td><td>&quot;Post-quantum&quot; private transfers; no contract or code found; name reused from an older Solana project</td><td class=muted>2026-12-07</td></tr></tbody></table>
+</section>
+
+<details><summary>Left out of the rankings, and why</summary><ul><li><b>CLU</b> (montra, $138K): holder count far above trading activity (airdropped or spam holders)</li><li><b>ELEV</b> (eleos, $125K): Eleos token at the floor or not trading: its market cap is a stale mark</li><li><b>JEETER</b> (eleos, $118K): Eleos token at the floor or not trading: its market cap is a stale mark</li><li><b>JEETER</b> (eleos, $53.6K): Eleos token at the floor or not trading: its market cap is a stale mark</li><li><b>HEDGE</b> (eleos, $53.0K): Eleos token at the floor or not trading: its market cap is a stale mark</li><li><b>HEDGE</b> (eleos, $50.2K): Eleos token at the floor or not trading: its market cap is a stale mark</li></ul></details>
+
+<footer>
+  Data: Agora's public token API and this tracker's read-only database. Market caps are indicative, not executable.
+  "Tracked" covers only the wallets this bot follows. * = the day is still running. Not financial advice.
+</footer>
+</main>
+<script id="data" type="application/json">{"hype":[],"padVol":[["montra",4227738],["ascend",888369],["eleos",381834],["other",376798],["stockium",69521],["evermor",45032],["volta",32171],["quoted",21384]],"days":["Nov 30","Dec 1","Dec 2","Dec 3","Dec 4","Dec 5","Dec 6","Dec 7*"],"buyHype":[0,0,0,0,0,0,0,0],"sellHype":[0,0,0,0,0,0,0,0],"wallets":[0,0,0,0,0,0,0,0],"launches":{"montra":[0,0,0,0,0,0,0,0],"eleos":[0,0,0,0,0,0,0,0],"ascend":[0,0,0,0,0,0,0,0],"other":[0,0,0,0,0,0,0,0]},"cards":{"trade":[0,0,0,0,0,0,0,0],"paper":[0,0,0,0,0,0,0,0],"other":[0,0,0,0,0,0,0,0]},"survival":[["Under $10K",0],["$10K\u2013100K",0],["Over $100K",0]],"gainers":[],"losers":[]}</script>
+<script src="echarts-5.6.0.min.js"></script>
+<script>
+(function () {
+  "use strict";
+  // Sortable top table: numbers sort by value, text by text.
+  document.querySelectorAll("table.sortable").forEach(function (tbl) {
+    tbl.querySelectorAll("th").forEach(function (th, i) {
+      th.addEventListener("click", function () {
+        var rows = Array.prototype.slice.call(tbl.tBodies[0].rows);
+        var dir = th.dataset.dir === "desc" ? 1 : -1; th.dataset.dir = dir === 1 ? "asc" : "desc";
+        var key = function (r) {
+          var t = r.cells[i].textContent.trim(), m = t.replace(/[,$†HYPE\s]/g, "").match(/^([+−-]?)([\d.]+)([KMB×%]?)/);
+          if (!m) return t.toLowerCase();
+          var v = parseFloat(m[2]) * ({K:1e3, M:1e6, B:1e9, "×":100}[m[3]] || 1);
+          return m[1] === "" || m[1] === "+" ? v : -v;
+        };
+        rows.sort(function (a, b) { var x = key(a), y = key(b); return (x > y ? 1 : x < y ? -1 : 0) * dir; });
+        rows.forEach(function (r) { tbl.tBodies[0].appendChild(r); });
+      });
+    });
+  });
+  if (!window.echarts) {
+    document.querySelectorAll(".chart").forEach(function (el) {
+      el.innerHTML = '<p class="muted">Charts need the ECharts file next to this page; the tables below still work.</p>';
+      el.style.height = "auto";
+    });
+    return;
+  }
+  var D = JSON.parse(document.getElementById("data").textContent);
+  var charts = [];
+  function css(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+  function usd(v) {
+    var a = Math.abs(v);
+    if (a >= 1e9) return "$" + (v / 1e9).toFixed(1) + "B";
+    if (a >= 1e6) return "$" + (v / 1e6).toFixed(1) + "M";
+    if (a >= 1e3) return "$" + (v / 1e3).toFixed(a >= 1e5 ? 0 : 1) + "K";
+    return "$" + v.toFixed(0);
+  }
+  function n0(v) { return Math.round(v).toLocaleString("en-US"); }
+  function draw() {
+    charts.forEach(function (c) { c.dispose(); }); charts = [];
+    var ink = css("--ink"), ink2 = css("--ink2"), grid = css("--grid"), axis = css("--axis"), surf = css("--surface");
+    var S = [css("--s1"), css("--s2"), css("--s3"), css("--s4"), css("--s5")];
+    var base = {
+      textStyle: { fontFamily: 'system-ui,-apple-system,"Segoe UI",sans-serif', color: ink2 },
+      grid: { left: 8, right: 16, top: 36, bottom: 8, containLabel: true },
+      tooltip: { backgroundColor: surf, borderColor: grid, textStyle: { color: ink } },
+      legend: { top: 0, left: 0, textStyle: { color: ink2 }, itemWidth: 12, itemHeight: 8 },
+      toolbox: { right: 0, top: -4, iconStyle: { borderColor: ink2 },
+                  feature: { dataView: { readOnly: true, title: "Table", lang: ["Data", "Close", "Refresh"],
+                                          backgroundColor: surf, textColor: ink, textareaColor: surf, textareaBorderColor: grid,
+                                          buttonColor: S[0] } } },
+      animationDuration: 300
+    };
+    function cat(data, extra) { return Object.assign({ type: "category", data: data, axisLine: { lineStyle: { color: axis } },
+      axisTick: { show: false }, axisLabel: { color: ink2 } }, extra || {}); }
+    function val(fmt, extra) { return Object.assign({ type: "value", splitLine: { lineStyle: { color: grid } },
+      axisLabel: { color: ink2, formatter: fmt } }, extra || {}); }
+    function bar(name, data, color, stack) { return { name: name, type: "bar", data: data, stack: stack, barMaxWidth: 26,
+      itemStyle: { color: color, borderRadius: stack ? 0 : [4, 4, 0, 0], borderColor: surf, borderWidth: stack ? 1 : 0 } }; }
+    function mk(id, opt) {
+      var el = document.getElementById(id); if (!el) return;
+      var c = echarts.init(el, null, { renderer: "canvas" });
+      c.setOption(Object.assign({}, base, opt)); charts.push(c);
+    }
+    mk("c-hype", {
+      legend: { show: false },
+      tooltip: Object.assign({}, base.tooltip, { trigger: "axis", axisPointer: { type: "line" },
+        valueFormatter: function (v) { return "$" + v.toFixed(2); } }),
+      xAxis: { type: "time", axisLine: { lineStyle: { color: axis } }, axisLabel: { color: ink2 }, splitLine: { show: false } },
+      yAxis: val(function (v) { return "$" + v; }, { scale: true }),
+      series: [{ name: "HYPE", type: "line", data: D.hype, showSymbol: false, lineStyle: { width: 2, color: S[0] },
+                 itemStyle: { color: S[0] }, areaStyle: { color: S[0], opacity: 0.08 } }]
+    });
+    mk("c-padvol", {
+      legend: { show: false },
+      tooltip: Object.assign({}, base.tooltip, { trigger: "item", valueFormatter: usd }),
+      grid: Object.assign({}, base.grid, { top: 28 }),
+      xAxis: val(usd), yAxis: cat(D.padVol.map(function (p) { return p[0]; }).reverse()),
+      series: [{ name: "24h volume", type: "bar", barMaxWidth: 18, data: D.padVol.map(function (p) { return p[1]; }).reverse(),
+                 itemStyle: { color: S[0], borderRadius: [0, 4, 4, 0] },
+                 label: { show: true, position: "right", color: ink2, formatter: function (p) { return usd(p.value); } } }]
+    });
+    mk("c-flow", {
+      tooltip: Object.assign({}, base.tooltip, { trigger: "axis", valueFormatter: function (v) { return n0(v) + " HYPE"; } }),
+      xAxis: cat(D.days), yAxis: val(function (v) { return v >= 1000 ? (v / 1000) + "K" : v; }),
+      series: [bar("Bought", D.buyHype, S[0]), bar("Sold", D.sellHype, S[1])]
+    });
+    mk("c-wallets", {
+      legend: { show: false },
+      tooltip: Object.assign({}, base.tooltip, { trigger: "axis" }),
+      xAxis: cat(D.days), yAxis: val(null),
+      series: [bar("Active tracked wallets", D.wallets, S[0])]
+    });
+    var lpNames = ["montra", "eleos", "ascend", "other"];
+    mk("c-launches", {
+      tooltip: Object.assign({}, base.tooltip, { trigger: "axis" }),
+      xAxis: cat(D.days), yAxis: val(null),
+      series: lpNames.map(function (k, i) { return bar(k, D.launches[k] || [], S[i], "lp"); })
+    });
+    mk("c-cards", {
+      tooltip: Object.assign({}, base.tooltip, { trigger: "axis" }),
+      xAxis: cat(D.days), yAxis: val(null),
+      series: [bar("Trade cards", D.cards.trade, S[0], "c"), bar("Paper cards", D.cards.paper, S[1], "c"),
+               bar("Other", D.cards.other, S[2], "c")]
+    });
+    var ord = [css("--o1"), css("--o2"), css("--o3")];
+    var svTotal = D.survival.reduce(function (a, b) { return a + b[1]; }, 0) || 1;
+    mk("c-survival", {
+      legend: { show: false },
+      tooltip: Object.assign({}, base.tooltip, { trigger: "item",
+        formatter: function (p) { return p.name + ": " + n0(p.value) + " launches (" + (p.value / svTotal * 100).toFixed(1) + "%)"; } }),
+      grid: Object.assign({}, base.grid, { top: 28 }),
+      xAxis: val(null), yAxis: cat(D.survival.map(function (s) { return s[0]; })),
+      series: [{ type: "bar", barMaxWidth: 24, data: D.survival.map(function (s, i) {
+                  return { value: s[1], itemStyle: { color: ord[i], borderRadius: [0, 4, 4, 0] } }; }),
+                 label: { show: true, position: "right", color: ink2,
+                          formatter: function (p) { return n0(p.value) + " (" + (p.value / svTotal * 100).toFixed(1) + "%)"; } } }]
+    });
+    var movers = D.losers.slice().reverse().concat(D.gainers.slice().reverse())
+      .filter(function (m, i, a) { return a.findIndex(function (x) { return x.sym === m.sym; }) === i; });
+    movers.sort(function (a, b) { return a.v - b.v; });
+    var pos = css("--pos"), neg = css("--neg");
+    mk("c-movers", {
+      legend: { show: false },
+      tooltip: Object.assign({}, base.tooltip, { trigger: "item",
+        formatter: function (p) { var m = movers[p.dataIndex]; return m.sym + ": " + (m.v > 0 ? "+" : "") + m.v.toFixed(1) + "% · " + usd(m.mcap); } }),
+      grid: Object.assign({}, base.grid, { top: 28 }),
+      xAxis: val(function (v) { return v + "%"; }), yAxis: cat(movers.map(function (m) { return m.sym; })),
+      series: [{ type: "bar", barMaxWidth: 14, data: movers.map(function (m) {
+                  return { value: m.v, itemStyle: { color: m.v >= 0 ? pos : neg, borderRadius: m.v >= 0 ? [0, 4, 4, 0] : [4, 0, 0, 4] } }; }) }]
+    });
+  }
+  draw();
+  window.addEventListener("resize", function () { charts.forEach(function (c) { c.resize(); }); });
+  var mq = window.matchMedia("(prefers-color-scheme: light)");
+  if (mq.addEventListener) mq.addEventListener("change", draw);
+})();
+</script>
+</body>
+</html>
