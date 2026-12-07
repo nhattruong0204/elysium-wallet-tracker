@@ -877,7 +877,8 @@ try:
             SELECT p.wallet, p.token, p.qty::float / power(10, coalesce(m.decimals, 18)), p.cost_wei::float/1e18, p.basis,
                    px.pr, px.captured_at > now() - interval '6 hours'
             FROM p LEFT JOIN px ON px.token=p.token LEFT JOIN token_metadata m ON m.address=p.token""")
-        book = defaultdict(lambda: {"n": 0, "cost": 0.0, "value": 0.0, "stale": 0, "unpriced": 0, "est": 0})
+        book = defaultdict(lambda: {"n": 0, "cost": 0.0, "value": 0.0, "stale": 0, "unpriced": 0, "est": 0,
+                                    "cost_fresh": 0.0, "value_fresh": 0.0, "n_fresh": 0, "cost_stale": 0.0})
         for w, tok, qty, cost, basis, pr, fresh in pos:
             b = book[w]
             b["n"] += 1
@@ -886,10 +887,16 @@ try:
                 b["est"] += 1
             if pr is None:
                 b["unpriced"] += 1
+                b["cost_stale"] += cost or 0
                 continue
             b["value"] += qty * pr
-            if not fresh:
+            if fresh:
+                b["n_fresh"] += 1
+                b["cost_fresh"] += cost or 0
+                b["value_fresh"] += qty * pr
+            else:
                 b["stale"] += 1
+                b["cost_stale"] += cost or 0
         syms = {}
         need = {t for v in tok_pnl.values() for t, _ in v} | {t for _, t, *_ in pos}
         need = sorted(need)
@@ -924,7 +931,10 @@ try:
             "daily_usd": [round(real_daily[a].get(d, 0)) for d in days],
             "open_n": bk["n"], "open_cost_hype": round(bk["cost"], 2), "open_value_hype": round(bk["value"], 2),
             "unrealized_hype": round(bk["value"] - bk["cost"], 2), "open_stale": bk["stale"], "open_unpriced": bk["unpriced"],
-            "open_est_basis": bk["est"],
+            "open_est_basis": bk["est"], "open_n_fresh": bk.get("n_fresh", 0),
+            "open_cost_fresh": round(bk.get("cost_fresh", 0), 2), "open_value_fresh": round(bk.get("value_fresh", 0), 2),
+            "unrealized_fresh_hype": round(bk.get("value_fresh", 0) - bk.get("cost_fresh", 0), 2),
+            "open_cost_stale": round(bk.get("cost_stale", 0), 2),
             "best": [{"token": t, "sym": syms.get(t), "pnl": round(p, 2)} for t, p in tp[:3] if p > 0],
             "worst": [{"token": t, "sym": syms.get(t), "pnl": round(p, 2)} for t, p in tp[::-1][:3] if p < 0],
         })
@@ -932,6 +942,28 @@ try:
     # ---------- assemble launchers ----------
     montra = mk.montra
     card_calls, card_keys = 0, set()
+    qpx = {}
+
+    def quote_hype(qd):
+        """HYPE per whole unit of a pool's quote asset (1 for HYPE), None when unknown."""
+        sym = str(qd.get("symbol") or "").upper()
+        if qd.get("native") or sym in ("HYPE", "WHYPE"):
+            return 1.0
+        addr = str(qd.get("address") or "").lower()
+        key = addr or sym
+        if key not in qpx:
+            px = None
+            try:
+                if addr:
+                    ti = mk.token(addr)
+                    px = ti.price_hype if ti else None
+                if px is None and sym == "MONTRA":
+                    ti = mk.token("0x063f7cc5339f92a5fd7baf3d22233044fda1f327")
+                    px = ti.price_hype if ti else None
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"quote {type(e).__name__}")
+            qpx[key] = px
+        return qpx[key]
     launchers = []
     for cl in clusters:
         recs = sorted(cl["recs"], key=lambda r: r["at"] or 0)
@@ -947,7 +979,15 @@ try:
                     card_calls += 1
                     st = cd.get("stats") or {}
                     card_keys |= set(st.keys())
-                    fee = {"claimed": f(st.get("creatorClaimed")), "pips": cd.get("totalFeePips"),
+                    qd = cd.get("quote") or {}
+                    dec = int(qd.get("decimals") or 18)
+                    qh = quote_hype(qd)
+                    cf, cc, vol = f(st.get("creatorFees")), f(st.get("creatorClaimed")), f(st.get("volume"))
+                    fee = {"quote": qd.get("symbol"), "quote_hype": qh,
+                           "creator_fees_hype": cf / 10 ** dec * qh if cf is not None and qh else None,
+                           "claimed_hype": cc / 10 ** dec * qh if cc is not None and qh else None,
+                           "volume_hype": vol / 10 ** dec * qh if vol is not None and qh else None,
+                           "claimed": f(st.get("creatorClaimed")), "pips": cd.get("totalFeePips"),
                            "rcpt": cd.get("recipientKind"), "holders": cd.get("holders"),
                            "stats": {k: v for k, v in st.items() if isinstance(v, (int, float, str)) and k.lower().find("fee") + k.lower().find("claim") > -2}}
                     time.sleep(0.2)
@@ -962,7 +1002,8 @@ try:
                          "trk_sell": round(fl.get("sell", 0), 2), "trk_pnl": round(fl.get("pnl", 0), 2)})
         launchers.append({"key": cl["key"], "by": cl["by"], "creators": len({r["creator"] for r in recs if r["creator"]}),
                           "tracked": cl["key"] in tracked, "tokens": rows})
-    out("CARDS", calls=card_calls, stat_keys=",".join(sorted(card_keys))[:400])
+    out("CARDS", calls=card_calls, stat_keys=",".join(sorted(card_keys))[:400],
+        quotes=",".join(f"{k[:8] if k.startswith('0x') else k}={v}" for k, v in qpx.items())[:300])
 
     doc = {"generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "days": DAYS, "hype_usd": hype_now,
            "day_labels": days, "lb_now": str(snap_now[0][1]) if snap_now else None,
