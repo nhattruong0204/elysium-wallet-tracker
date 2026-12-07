@@ -2,6 +2,8 @@
 
 Every token that got a Telegram card, in 4-hour windows (UTC+7). Newest first; [latest](reports/latest.md).
 
+Market dashboard: [page](https://nhattruong0204.github.io/elysium-wallet-tracker/dashboard/) · [metrics](dashboard/metrics.json).
+
 AI market briefing: [latest](analysis/latest.md) · [track record](analysis/scorecard.md) · [analyst memory](analysis/memory/index.md).
 
 - [2026-12-07 15:00](reports/2026-12-07/1500.md)
