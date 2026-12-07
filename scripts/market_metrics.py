@@ -159,7 +159,7 @@ class Db:
 
     def hype_hourly(self) -> list[dict]:
         rows = self.q("""SELECT date_trunc('hour', observed_at), (array_agg(hype_usd::float ORDER BY observed_at DESC))[1]
-                         FROM hype_usd_rates WHERE observed_at > now() - CAST(:s AS interval) GROUP BY 1 ORDER BY 1""", s=self.since)
+                         FROM hype_usd_rates WHERE observed_at > now() - CAST(:span AS interval) GROUP BY 1 ORDER BY 1""", span=self.since)
         return [{"t": r[0].astimezone(UTC).strftime("%Y-%m-%dT%H:00Z"), "usd": round(r[1], 3)} for r in rows]
 
     def tracked_daily(self) -> dict[str, dict]:
@@ -168,22 +168,22 @@ class Db:
                            coalesce(sum(hype_wei) FILTER (WHERE kind='BUY'),0)::float/1e18,
                            coalesce(sum(hype_wei) FILTER (WHERE kind='SELL'),0)::float/1e18,
                            count(DISTINCT wallet), count(DISTINCT token)
-                         FROM trades WHERE block_time >= date_trunc('day', now() - CAST(:s AS interval))
-                         GROUP BY 1""", s=self.since)
+                         FROM trades WHERE block_time >= date_trunc('day', now() - CAST(:span AS interval))
+                         GROUP BY 1""", span=self.since)
         return {r[0].isoformat(): {"buys": r[1], "sells": r[2], "buy_hype": round(r[3]), "sell_hype": round(r[4]),
                                    "wallets": r[5], "tokens": r[6]} for r in rows}
 
     def launches_daily(self) -> list[dict]:
         rows = self.q("""SELECT date_trunc('day', launched_at)::date, lower(coalesce(launchpad,'other')), count(*)
-                         FROM token_profiles WHERE launched_at >= date_trunc('day', now() - CAST(:s AS interval))
-                         GROUP BY 1,2""", s=self.since)
+                         FROM token_profiles WHERE launched_at >= date_trunc('day', now() - CAST(:span AS interval))
+                         GROUP BY 1,2""", span=self.since)
         return [{"d": r[0].isoformat(), "launchpad": r[1], "n": r[2]} for r in rows]
 
     def cards_daily(self) -> dict[str, dict]:
         rows = self.q("""SELECT date_trunc('day', sent_at)::date, coalesce(payload->>'type','text'), count(*),
                            count(DISTINCT payload->>'token')
-                         FROM notification_outbox WHERE status='sent' AND sent_at >= date_trunc('day', now() - CAST(:s AS interval))
-                         GROUP BY 1,2""", s=self.since)
+                         FROM notification_outbox WHERE status='sent' AND sent_at >= date_trunc('day', now() - CAST(:span AS interval))
+                         GROUP BY 1,2""", span=self.since)
         out: dict[str, dict] = {}
         for d, kind, n, toks in rows:
             row = out.setdefault(d.isoformat(), {"cards": 0, "trade": 0, "paper": 0, "other": 0, "tokens": 0})
@@ -193,7 +193,7 @@ class Db:
         return out
 
     def survival(self, hype: float) -> dict:
-        r = self.q("""WITH l AS (SELECT address FROM token_profiles WHERE launched_at > now() - CAST(:s AS interval)),
+        r = self.q("""WITH l AS (SELECT address FROM token_profiles WHERE launched_at > now() - CAST(:span AS interval)),
                         s AS (SELECT DISTINCT ON (token) token, mcap_hype::float m,
                                      max(mcap_hype::float) OVER (PARTITION BY token) pk
                               FROM token_market_snapshots WHERE token IN (SELECT address FROM l)
@@ -204,7 +204,7 @@ class Db:
                              count(*) FILTER (WHERE m*:h > :hi),
                              count(*) FILTER (WHERE pk*:h > :hi),
                              count(*) FILTER (WHERE pk > 0 AND m < pk*0.2)
-                      FROM s""", s=self.since, h=hype, lo=SURVIVAL_LOW_USD, hi=SURVIVAL_HIGH_USD)[0]
+                      FROM s""", span=self.since, h=hype, lo=SURVIVAL_LOW_USD, hi=SURVIVAL_HIGH_USD)[0]
         return {"launched": r[0], "observed": r[1], "now_lt_10k": r[2], "now_10k_100k": r[3], "now_gt_100k": r[4],
                 "peaked_gt_100k": r[5], "down_80_from_peak": r[6]}
 
@@ -212,14 +212,14 @@ class Db:
         """Daily last market cap (HYPE) in the window, preferring Montra's own figures when it has them
         (Agora's are in MONTRA units for MONTRA-quoted pools), plus the window's first/high/low."""
         src = self.q("""SELECT CASE WHEN bool_or(source='montra') THEN 'montra' ELSE min(source) END
-                        FROM token_market_snapshots WHERE token=:a AND captured_at > now() - CAST(:s AS interval)""",
-                     a=token, s=self.since)[0][0]
+                        FROM token_market_snapshots WHERE token=:a AND captured_at > now() - CAST(:span AS interval)""",
+                     a=token, span=self.since)[0][0]
         if not src:
             return {"daily": [], "first": None, "hi": None, "lo": None}
         rows = self.q("""SELECT date_trunc('day', captured_at)::date, (array_agg(mcap_hype::float ORDER BY captured_at DESC))[1],
                                 max(mcap_hype)::float, min(mcap_hype)::float, (array_agg(mcap_hype::float ORDER BY captured_at ASC))[1]
                          FROM token_market_snapshots WHERE token=:a AND source=:src AND mcap_hype > 0
-                           AND captured_at > now() - CAST(:s AS interval) GROUP BY 1 ORDER BY 1""", a=token, src=src, s=self.since)
+                           AND captured_at > now() - CAST(:span AS interval) GROUP BY 1 ORDER BY 1""", a=token, src=src, span=self.since)
         if not rows:
             return {"daily": [], "first": None, "hi": None, "lo": None}
         return {"daily": [(r[0].isoformat(), r[1]) for r in rows], "first": rows[0][4],
@@ -229,10 +229,10 @@ class Db:
         r = self.q("""SELECT count(DISTINCT wallet) FILTER (WHERE kind='BUY'), count(DISTINCT wallet) FILTER (WHERE kind='SELL'),
                              coalesce(sum(hype_wei) FILTER (WHERE kind='BUY'),0)::float/1e18,
                              coalesce(sum(hype_wei) FILTER (WHERE kind='SELL'),0)::float/1e18
-                      FROM trades WHERE token=:a AND block_time > now() - CAST(:s AS interval)""", a=token, s=self.since)[0]
+                      FROM trades WHERE token=:a AND block_time > now() - CAST(:span AS interval)""", a=token, span=self.since)[0]
         hold = self.q("SELECT count(*) FROM wallet_positions WHERE token=:a AND qty > 0", a=token)[0][0]
         cards = self.q("""SELECT count(*) FROM notification_outbox WHERE status='sent' AND payload->>'token'=:a
-                          AND sent_at > now() - CAST(:s AS interval)""", a=token, s=self.since)[0][0]
+                          AND sent_at > now() - CAST(:span AS interval)""", a=token, span=self.since)[0][0]
         return {"buyers": r[0], "sellers": r[1], "net_hype": round(r[2] - r[3]), "holding": hold, "cards": cards}
 
 
@@ -317,6 +317,13 @@ def collect(cfg: Any, mk: Any, q: Callable[..., list], *, days: int, top: int,
     return doc
 
 
+def make_query(conn: Any, text: Callable[[str], Any]) -> Callable[..., list]:
+    """q(sql, **params) -> rows. The SQL is positional-only, so any bind name is allowed."""
+    def q(sql: str, /, **params: Any) -> list:
+        return conn.execute(text(sql), params).all()
+    return q
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--days", type=int, default=7)
@@ -338,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     eng = sa.create_engine(resolve_database_url(),
                            connect_args={"options": "-c default_transaction_read_only=on -c statement_timeout=60000"})
     with eng.connect() as c:
-        doc = collect(cfg, mk, lambda s, **p: c.execute(sa.text(s), p).all(), days=args.days, top=args.top)
+        doc = collect(cfg, mk, make_query(c, sa.text), days=args.days, top=args.top)
     json.dump(doc, sys.stdout, separators=(",", ":"))
     sys.stdout.write("\n")
     log.info("metrics: %d top tokens, %d notes", len(doc["top"]), len(doc["notes"]))

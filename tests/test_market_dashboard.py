@@ -219,3 +219,14 @@ def test_cli_writes_page_and_summary(tmp_path):
     assert "[Open the dashboard](https://example.github.io/x/dashboard/)" in summ.read_text()
     m.write_text(json.dumps({"schema": 99}))
     assert rd.main(["--metrics", str(m), "--out", str(out)]) == 2
+
+
+def test_queries_go_through_the_real_query_helper():
+    """Every bind name the collector uses must survive make_query (a bind called `sql` or `s`
+    once collided with the helper's own argument and failed every query on the VPS)."""
+    class Conn:
+        def execute(self, stmt, params):
+            rows = fake_q(stmt, **params)
+            return type("R", (), {"all": lambda self: rows})()
+    doc = mm.collect(None, FakeMarket(), mm.make_query(Conn(), lambda sql: sql), days=7, top=30, now=NOW)
+    assert doc["notes"] == [] and doc["top"][0]["tracked"]["cards"] == 5
