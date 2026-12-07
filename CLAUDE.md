@@ -27,13 +27,14 @@ Owner: Truong (UTC+7). He trades on-chain and wants a skeptical, numbers-first t
 | `agora_tracker/schema.py`, `migrations/` | Tables (`notification_outbox`, `service_state`, `token_market_snapshots` …) |
 | `scripts/card_report.py` | Recap: markdown plus a JSON sidecar, run read-only on the VPS |
 | `scripts/market_analyst.py`, `scripts/analyst_memory.py` | The AI analyst: inbox, timers, memory tool, outbox |
+| `scripts/market_metrics.py`, `scripts/render_dashboard.py` | Market dashboard: metrics JSON (read-only on the VPS) → static ECharts page at `dashboard/` on `reports` |
 | `.github/workflows/card-report.yml` | Recap, then analyst, then Telegram (manual dispatch only) |
 | `.github/workflows/deploy.yml`, `scripts/remote.sh` | Deploys and ops actions driven by `deploy/OPS_REQUEST` on the `ops` branch |
 | `docs/OPERATIONS.md` | Every feature's runbook, dated. Read the relevant section before changing a feature |
 | `docs/wiki/` | Research records (studies, theses, farms, launchers); published to the GitHub wiki |
 | `.claude/skills/` | Project skills (token due diligence, market briefing, card-report ops, alert-card dev) |
 
-The `reports` branch holds generated output only: `reports/`, `analysis/`, and `README.md`. Never hand-edit `reports/`. `analysis/memory/instructions.md` is the owner's.
+The `reports` branch holds generated output only: `reports/`, `analysis/`, `dashboard/`, and `README.md`. Never hand-edit `reports/`. `analysis/memory/instructions.md` is the owner's.
 
 ## Commands
 
@@ -41,7 +42,7 @@ The `reports` branch holds generated output only: `reports/`, `analysis/`, and `
 pip install -r requirements.txt pytest ruff mypy
 ruff check . && mypy agora_tracker
 TEST_DATABASE_URL=postgresql+psycopg://tracker:tracker@localhost:5432/tracker_test pytest -q
-pytest -q tests/test_market_analyst.py tests/test_card_report.py   # analyst and recap only
+pytest -q tests/test_market_analyst.py tests/test_card_report.py tests/test_market_dashboard.py   # analyst, recap, dashboard
 ```
 
 CI (`ci.yml`) runs lint, mypy, pip-audit, the full suite against Postgres 16, and a Docker build. A runner timing out on "install browsers" is infrastructure: push an empty commit to re-run.
