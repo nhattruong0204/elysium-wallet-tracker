@@ -703,160 +703,280 @@ PY
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
+import base64
+import hashlib
+import hmac
+import json
+import os
+import statistics
 import time
 import traceback
-from datetime import datetime, timezone
+import zlib
+from collections import defaultdict
 
 import sqlalchemy as sa
 
 from agora_tracker.dburl import resolve_database_url
 
+DAYS = 7
 started = time.time()
-NOW = datetime.now(timezone.utc)
+notes = []
 
 
 def out(tag, **kw):
-    print(f"M7_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
+    print(f"WP_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
 
 
-def r(x, n=1):
-    return None if x is None else round(float(x), n)
+def f(x):
+    return None if x is None else float(x)
+
+
+def seal(obj):
+    """zlib + sha256-stream cipher + HMAC; key wrapped with the session's RSA-3072 public key."""
+    payload = zlib.compress(json.dumps(obj, default=str, separators=(",", ":")).encode(), 9)
+    k = os.urandom(32)
+    ks = b"".join(hashlib.sha256(k + i.to_bytes(8, "big")).digest() for i in range(len(payload) // 32 + 1))
+    ct = bytes(x ^ y for x, y in zip(payload, ks))
+    mac = hmac.new(k, ct, hashlib.sha256).hexdigest()
+    n_ = int("3805630052189872239206132158859705699249971788444366087542124143470241167325553674273953333583780430214904373633736377380843073295532192389527742454330857343187468532048893522134571835662939405584194709080621938381693339197670035617847579895602820195384970346405301288350682678753905987789154047894146471796625949134898836491902906110121361123115677862235044616755911956607238103054051951930076612347597528647829273526833844167159523378540794895077758445761931506679434161136152582525483824480387958453154348497018254756636446415702609620235625291725035860350570123060498812009484742474392412479486797461352949705661387892104473035655949182255463064686160436865338702366538343870559426819859187812943159467268726814363079933573958650659698795683410358876268709537363561598899013626936836865702282098833304848008529339223303119856066160731018243604955097418524208345913045086402409721919881844384392280028883484180006944915377")
+    ek = pow(int.from_bytes(os.urandom(300) + k, "big"), 65537, n_)
+    return base64.b64encode(ek.to_bytes(384, "big") + bytes.fromhex(mac) + ct).decode()
 
 
 try:
     from agora_tracker.config import load_config
-    from agora_tracker.market import AgoraMarket, is_montra
+    from agora_tracker.market import AgoraMarket
     cfg = load_config("/config/config.yaml")
     mk = AgoraMarket(cfg.market)
-    hype = mk.hype_usd()
-    out("HYPE", usd=hype)
-
-    # --- universe: top 300 by 7d volume, plus top by mcap if the API sorts that way ---
-    pool = {}
-    meta7 = {}
-    for sort in ("volume", "mcap", "marketCap"):
-        try:
-            toks, meta = mk.top_tokens(300 if sort == "volume" else 100, window="7d", sort=sort)
-        except Exception as e:  # noqa: BLE001
-            out("LISTERR", sort=sort, err=type(e).__name__)
-            continue
-        if sort == "volume":
-            meta7 = meta
-        out("LIST", sort=sort, n=len(toks))
-        for t in toks:
-            pool.setdefault(t.address, t)
-    out("META7D", meta=str(meta7)[:600])
-    try:
-        _, meta24 = mk.top_tokens(5, window="24h")
-        out("META24H", meta=str(meta24)[:600])
-    except Exception:  # noqa: BLE001
-        pass
-
-    allt = [t for t in pool.values() if t.mcap_hype]
-    ch7 = sorted(t.change_7d for t in allt if t.change_7d is not None)
-    if ch7:
-        out("BREADTH7D", n=len(ch7), up=sum(c > 0 for c in ch7), down=sum(c <= 0 for c in ch7),
-            median_pct=r(ch7[len(ch7) // 2] * 100), p25=r(ch7[len(ch7) // 4] * 100), p75=r(ch7[3 * len(ch7) // 4] * 100),
-            gt100=sum(c > 1 for c in ch7), lt_minus50=sum(c < -0.5 for c in ch7))
-    by_lp = {}
-    for t in allt:
-        d = by_lp.setdefault(t.launchpad or "?", [0, 0.0, 0.0])
-        d[0] += 1
-        d[1] += (t.mcap_hype or 0)
-        d[2] += (t.vol_7d_hype or 0)
-    for lp, (n, m, v) in sorted(by_lp.items(), key=lambda kv: -kv[1][2])[:8]:
-        out("LAUNCHPAD", lp=lp, n=n, mcap_usd=round(m * (hype or 0)), vol7d_usd=round(v * (hype or 0)))
-
-    top = sorted(allt, key=lambda t: -(t.mcap_hype or 0))[:30]
-    topvol = sorted(allt, key=lambda t: -(t.vol_7d_hype or 0))[:30]
-    gain = sorted([t for t in allt if t.change_7d is not None and (t.mcap_hype or 0) * (hype or 0) > 50_000],
-                  key=lambda t: -t.change_7d)[:15]
-    lose = sorted([t for t in allt if t.change_7d is not None and (t.mcap_hype or 0) * (hype or 0) > 50_000],
-                  key=lambda t: t.change_7d)[:10]
-
-    eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
+    hype_now = mk.hype_usd()
+    eng = sa.create_engine(resolve_database_url(),
+                           connect_args={"options": "-c default_transaction_read_only=on -c statement_timeout=120000"})
+    span = f"{DAYS} days"
     with eng.connect() as c:
-        q = lambda s, **p: c.execute(sa.text(s), p).all()  # noqa: E731
-        # --- daily market tape over 8 days ---
-        for row in q("""SELECT date_trunc('day', observed_at)::date, (array_agg(hype_usd::float ORDER BY observed_at DESC))[1],
-                        min(hype_usd)::float, max(hype_usd)::float FROM hype_usd_rates
-                        WHERE observed_at > now() - interval '8 days' GROUP BY 1 ORDER BY 1"""):
-            out("HYPEDAY", d=row[0], close=r(row[1], 2), lo=r(row[2], 2), hi=r(row[3], 2))
-        for row in q("""SELECT date_trunc('day', block_time)::date,
-                          count(*) FILTER (WHERE kind='BUY'), count(*) FILTER (WHERE kind='SELL'),
-                          coalesce(sum(hype_wei) FILTER (WHERE kind='BUY'),0)::float/1e18,
-                          coalesce(sum(hype_wei) FILTER (WHERE kind='SELL'),0)::float/1e18,
-                          count(DISTINCT wallet), count(DISTINCT token)
-                        FROM trades WHERE block_time > now() - interval '8 days' GROUP BY 1 ORDER BY 1"""):
-            out("TRACKEDDAY", d=row[0], buys=row[1], sells=row[2], buy_hype=r(row[3], 0), sell_hype=r(row[4], 0),
-                wallets=row[5], tokens=row[6])
-        for row in q("""SELECT date_trunc('day', launched_at)::date, coalesce(launchpad,'?'), count(*) FROM token_profiles
-                        WHERE launched_at > now() - interval '8 days' GROUP BY 1,2 ORDER BY 1,3 DESC"""):
-            out("LAUNCHDAY", d=row[0], lp=row[1], n=row[2])
-        for row in q("""SELECT date_trunc('day', sent_at)::date, coalesce(payload->>'type','text'), count(*),
-                          count(DISTINCT payload->>'token') FROM notification_outbox
-                        WHERE status='sent' AND sent_at > now() - interval '8 days' GROUP BY 1,2 ORDER BY 1,3 DESC"""):
-            out("CARDDAY", d=row[0], type=row[1], n=row[2], tokens=row[3])
-        # survival of last week's launches: share now below 10k / above 100k USD
-        if hype:
-            row = q("""WITH l AS (SELECT address FROM token_profiles WHERE launched_at > now() - interval '7 days'),
-                         s AS (SELECT DISTINCT ON (token) token, mcap_hype::float m, max(mcap_hype::float) OVER (PARTITION BY token) pk
-                               FROM token_market_snapshots WHERE token IN (SELECT address FROM l) ORDER BY token, captured_at DESC)
-                       SELECT count(*), count(*) FILTER (WHERE m*:h < 10000), count(*) FILTER (WHERE m*:h > 100000),
-                              count(*) FILTER (WHERE pk*:h > 100000), count(*) FILTER (WHERE pk>0 AND m < pk*0.2)
-                       FROM s""", h=hype)[0]
-            out("LAUNCHSURVIVAL", observed=row[0], now_lt10k=row[1], now_gt100k=row[2], peaked_gt100k=row[3], down80_from_peak=row[4])
+        q = lambda sql_, **p: c.execute(sa.text(sql_), p).all()  # noqa: E731
+        rate_day = {r[0].isoformat(): r[1] for r in q(
+            "SELECT date_trunc('day', observed_at)::date, avg(hype_usd)::float FROM hype_usd_rates "
+            "WHERE observed_at > now() - CAST(:sp AS interval) - interval '1 day' GROUP BY 1", sp=span)}
+        days = sorted(rate_day)[-(DAYS + 1):]
 
-        def detail(tag, t, i):
-            usd = hype or 0
-            age = round((time.time() - t.created_at) / 86400, 1) if t.created_at else None
-            s = q("""SELECT (array_agg(mcap_hype::float ORDER BY captured_at ASC))[1], max(mcap_hype)::float, min(mcap_hype)::float,
-                            count(*) FROM token_market_snapshots WHERE token=:a AND captured_at > now() - interval '7 days'
-                            AND mcap_hype > 0""", a=t.address)[0]
-            tr = q("""SELECT count(DISTINCT wallet) FILTER (WHERE kind='BUY'), count(DISTINCT wallet) FILTER (WHERE kind='SELL'),
-                             coalesce(sum(hype_wei) FILTER (WHERE kind='BUY'),0)::float/1e18 - coalesce(sum(hype_wei) FILTER (WHERE kind='SELL'),0)::float/1e18
-                      FROM trades WHERE token=:a AND block_time > now() - interval '7 days'""", a=t.address)[0]
-            hold = q("SELECT count(*) FROM wallet_positions WHERE token=:a AND qty > 0", a=t.address)[0][0]
-            cards = q("""SELECT count(*) FROM notification_outbox WHERE status='sent' AND payload->>'token'=:a
-                         AND sent_at > now() - interval '7 days'""", a=t.address)[0][0]
-            out(tag, i=i, addr=t.address, sym=t.symbol, name=(t.name or "")[:30], lp=t.launchpad, age_d=age,
-                mcap=round((t.mcap_hype or 0) * usd), ch24=r((t.change_24h or 0) * 100) if t.change_24h is not None else None,
-                ch7=r(t.change_7d * 100) if t.change_7d is not None else None,
-                vol24=round((t.vol_24h_hype or 0) * usd), vol7=round((t.vol_7d_hype or 0) * usd), holders=t.holders,
-                tr24=t.trades_24h, s7_first=round((s[0] or 0) * usd), s7_hi=round((s[1] or 0) * usd), s7_lo=round((s[2] or 0) * usd),
-                trk_buyers7=tr[0], trk_sellers7=tr[1], trk_net_hype7=r(tr[2], 0), trk_holding=hold, cards7=cards,
-                web=t.website_url, x=t.x_url, tg=bool(t.telegram_url))
+        # ---------- launch clusters (serial launchers) ----------
+        lf = q("""SELECT value->>'token', lower(value->>'creator'), lower(value->>'funder'), value->>'kind',
+                         (value->>'service') IS NOT NULL, (value->>'launched_at')::float, (value->>'funded_at')::float
+                  FROM service_state WHERE key LIKE 'launchfund:%' AND value->>'token' IS NOT NULL""")
+        by_key = defaultdict(list)
+        for tok, cr, fu, kind, svc, at, fat in lf:
+            rec = {"token": tok.lower(), "creator": cr, "funder": fu, "kind": kind, "at": at, "funded_at": fat}
+            if cr:
+                by_key[("creator", cr)].append(rec)
+            if fu and kind == "transfer" and not svc:
+                by_key[("funder", fu)].append(rec)
+        since_ts = time.time() - DAYS * 86400
+        clusters, taken = [], set()
+        for (kind, key), recs in sorted(by_key.items(), key=lambda kv: -len(kv[1])):
+            recs = [r for r in recs if r["token"] not in taken]
+            if len(recs) < 3 or not any((r["at"] or 0) >= since_ts for r in recs):
+                continue
+            taken |= {r["token"] for r in recs}
+            clusters.append({"key": key, "by": kind, "recs": recs})
+        out("CLUSTERS", launchfund=len(lf), serial_active=len(clusters), tokens=len(taken))
 
-        for i, t in enumerate(top, 1):
-            detail("TOP", t, i)
-        for i, t in enumerate(topvol, 1):
-            if t not in top:
-                detail("VOL", t, i)
-        for i, t in enumerate(gain, 1):
-            out("GAIN", i=i, addr=t.address, sym=t.symbol, ch7=r(t.change_7d * 100), mcap=round((t.mcap_hype or 0) * (hype or 0)),
-                vol7=round((t.vol_7d_hype or 0) * (hype or 0)), holders=t.holders)
-        for i, t in enumerate(lose, 1):
-            out("LOSE", i=i, addr=t.address, sym=t.symbol, ch7=r(t.change_7d * 100), mcap=round((t.mcap_hype or 0) * (hype or 0)),
-                vol7=round((t.vol_7d_hype or 0) * (hype or 0)))
+        launcher_wallets = set()
+        for cl in clusters:
+            launcher_wallets.add(cl["key"])
+            launcher_wallets |= {r["creator"] for r in cl["recs"] if r["creator"]}
 
-    # --- descriptions for the top 30 (Montra card, else Agora detail) ---
-    for t in top:
-        desc = ""
-        try:
-            if mk.montra is not None and is_montra(t):
-                cd = mk.montra.card(t.address) or {}
-                md = cd.get("metadata") or {}
-                desc = str(md.get("description") or cd.get("description") or "")
-            if not desc:
-                d = mk.token_detail(t.address, "24h") or {}
-                desc = str(d.get("description") or (d.get("metadata") or {}).get("description") or "")
-        except Exception as e:  # noqa: BLE001
-            desc = "ERR " + type(e).__name__
-        out("DESC", sym=t.symbol, addr=t.address[:10], d=" ".join(desc.split())[:560])
-        time.sleep(0.3)
-    out("DONE", secs=round(time.time() - started))
+        # token market state for all cluster tokens: latest + peak (montra source preferred)
+        toks = sorted(taken)
+        mkt = {}
+        for i in range(0, len(toks), 400):
+            chunk = toks[i:i + 400]
+            for tok, now_m, peak_m, last_at in q("""
+                WITH s AS (SELECT token, source, mcap_hype::float m, captured_at FROM token_market_snapshots
+                           WHERE token = ANY(CAST(:t AS text[])) AND mcap_hype > 0),
+                     pick AS (SELECT token, CASE WHEN bool_or(source='montra') THEN 'montra' ELSE min(source) END src
+                              FROM s GROUP BY token)
+                SELECT s.token, (array_agg(s.m ORDER BY s.captured_at DESC))[1], max(s.m), max(s.captured_at)
+                FROM s JOIN pick p ON p.token=s.token AND p.src=s.source GROUP BY s.token""", t=chunk):
+                mkt[tok] = {"now": now_m, "peak": peak_m, "last": last_at}
+        prof = {}
+        for i in range(0, len(toks), 400):
+            for a, sym, lp in q("SELECT address, symbol, launchpad FROM token_profiles WHERE address = ANY(CAST(:t AS text[]))",
+                                t=toks[i:i + 400]):
+                prof[a] = (sym, lp)
+        # tracked wallets' realized PnL and flow on each cluster token (are smart wallets feeding them?)
+        tflow = {}
+        for i in range(0, len(toks), 400):
+            for tok, buyers, buy_h, sell_h, pnl in q("""
+                SELECT t.token, count(DISTINCT t.wallet) FILTER (WHERE t.kind='BUY'),
+                       coalesce(sum(t.hype_wei) FILTER (WHERE t.kind='BUY'),0)::float/1e18,
+                       coalesce(sum(t.hype_wei) FILTER (WHERE t.kind='SELL'),0)::float/1e18,
+                       (SELECT coalesce(sum(r.pnl_wei),0)::float/1e18 FROM realized_pnl r WHERE r.token=t.token AND r.status='measured')
+                FROM trades t WHERE t.token = ANY(CAST(:t AS text[])) GROUP BY t.token""", t=toks[i:i + 400]):
+                tflow[tok] = {"buyers": buyers, "buy": buy_h, "sell": sell_h, "pnl": pnl}
+
+        # ---------- tracked wallets ----------
+        tracked = {}
+        for a, src, label in q("""SELECT address, 'leaderboard', NULL FROM wallet_enrollment WHERE status='active'
+                                   UNION ALL SELECT address, source, label FROM wallet_watchlist
+                                   WHERE removed_at IS NULL AND status='active'"""):
+            w = tracked.setdefault(a.lower(), {"sources": set(), "label": None})
+            w["sources"].add(src)
+            w["label"] = w["label"] or label
+        snap_now = q("SELECT id, captured_at FROM leaderboard_snapshots WHERE status IN ('ok','imported') ORDER BY captured_at DESC LIMIT 1")
+        snap_then = q("""SELECT id, captured_at FROM leaderboard_snapshots WHERE status IN ('ok','imported')
+                         AND captured_at <= now() - CAST(:sp AS interval) ORDER BY captured_at DESC LIMIT 1""", sp=span) or \
+            q("""SELECT id, captured_at FROM leaderboard_snapshots WHERE status IN ('ok','imported')
+                 AND captured_at >= now() - CAST(:sp AS interval) ORDER BY captured_at LIMIT 1""", sp=span)
+        lb_now = {r[0]: r[1:] for r in q("SELECT address, rank, pnl_usd::float, worth_usd::float, volume_usd::float, trades "
+                                          "FROM leaderboard_snapshot_entries WHERE snapshot_id=:s", s=snap_now[0][0])} if snap_now else {}
+        lb_then = {r[0]: r[1:] for r in q("SELECT address, rank, pnl_usd::float, volume_usd::float FROM leaderboard_snapshot_entries "
+                                           "WHERE snapshot_id=:s", s=snap_then[0][0])} if snap_then else {}
+        enr = {r[0]: r[1:] for r in q("SELECT address, best_rank, last_rank, in_top, first_top_at FROM wallet_enrollment")}
+        trade = {r[0]: r[1:] for r in q("""
+            SELECT wallet, count(*) FILTER (WHERE kind='BUY'), count(*) FILTER (WHERE kind='SELL'),
+                   coalesce(sum(hype_wei) FILTER (WHERE kind='BUY'),0)::float/1e18,
+                   coalesce(sum(hype_wei) FILTER (WHERE kind='SELL'),0)::float/1e18,
+                   count(DISTINCT token), max(block_time)
+            FROM trades WHERE block_time > now() - CAST(:sp AS interval) GROUP BY wallet""", sp=span)}
+        snipes = {r[0]: r[1] for r in q("""
+            WITH fb AS (SELECT wallet, token, min(block_time) t FROM trades WHERE kind='BUY'
+                        AND block_time > now() - CAST(:sp AS interval) GROUP BY wallet, token)
+            SELECT fb.wallet, count(*) FILTER (WHERE fb.t < p.launched_at + interval '60 seconds')
+            FROM fb JOIN token_profiles p ON p.address=fb.token WHERE p.launched_at IS NOT NULL GROUP BY fb.wallet""", sp=span)}
+        real_daily = defaultdict(dict)
+        real = {}
+        for w, d, n, wins, pnl, est, pnl_est in q("""
+            SELECT r.wallet, date_trunc('day', t.block_time)::date,
+                   count(*) FILTER (WHERE r.status='measured'), count(*) FILTER (WHERE r.status='measured' AND r.pnl_wei > 0),
+                   coalesce(sum(r.pnl_wei) FILTER (WHERE r.status='measured'),0)::float/1e18,
+                   count(*) FILTER (WHERE r.status='estimated'),
+                   coalesce(sum(r.pnl_wei) FILTER (WHERE r.status='estimated'),0)::float/1e18
+            FROM realized_pnl r JOIN trades t ON t.id=r.trade_id
+            WHERE t.block_time > now() - CAST(:sp AS interval) GROUP BY 1,2""", sp=span):
+            dd = d.isoformat()
+            rate = rate_day.get(dd) or hype_now
+            real_daily[w][dd] = pnl * rate
+            agg = real.setdefault(w, {"closes": 0, "wins": 0, "pnl_hype": 0.0, "pnl_usd": 0.0, "est_n": 0, "est_hype": 0.0})
+            agg["closes"] += n
+            agg["wins"] += wins
+            agg["pnl_hype"] += pnl
+            agg["pnl_usd"] += pnl * rate
+            agg["est_n"] += est
+            agg["est_hype"] += pnl_est
+        tok_pnl = defaultdict(list)
+        for w, tok, pnl in q("""
+            SELECT r.wallet, r.token, sum(r.pnl_wei)::float/1e18 FROM realized_pnl r JOIN trades t ON t.id=r.trade_id
+            WHERE r.status='measured' AND t.block_time > now() - CAST(:sp AS interval) GROUP BY 1,2""", sp=span):
+            tok_pnl[w].append((tok, pnl))
+        # open book: qty * latest price (montra source preferred) vs remaining cost
+        pos = q("""
+            WITH p AS (SELECT wallet, token, qty, cost_wei, basis FROM wallet_positions WHERE qty > 0),
+                 px AS (SELECT DISTINCT ON (token) token, price_hype::float pr, captured_at FROM token_market_snapshots
+                        WHERE token IN (SELECT DISTINCT token FROM p) AND price_hype > 0
+                        ORDER BY token, (source='montra') DESC, captured_at DESC)
+            SELECT p.wallet, p.token, p.qty::float / power(10, coalesce(m.decimals, 18)), p.cost_wei::float/1e18, p.basis,
+                   px.pr, px.captured_at > now() - interval '6 hours'
+            FROM p LEFT JOIN px ON px.token=p.token LEFT JOIN token_metadata m ON m.address=p.token""")
+        book = defaultdict(lambda: {"n": 0, "cost": 0.0, "value": 0.0, "stale": 0, "unpriced": 0, "est": 0})
+        for w, tok, qty, cost, basis, pr, fresh in pos:
+            b = book[w]
+            b["n"] += 1
+            b["cost"] += cost or 0
+            if basis != "known":
+                b["est"] += 1
+            if pr is None:
+                b["unpriced"] += 1
+                continue
+            b["value"] += qty * pr
+            if not fresh:
+                b["stale"] += 1
+        syms = {}
+        need = {t for v in tok_pnl.values() for t, _ in v} | {t for _, t, *_ in pos}
+        need = sorted(need)
+        for i in range(0, len(need), 500):
+            for a, s in q("SELECT address, symbol FROM token_profiles WHERE address = ANY(CAST(:t AS text[]))", t=need[i:i + 500]):
+                syms[a] = s
+
+    # ---------- assemble wallets ----------
+    wallets = []
+    for a, meta in tracked.items():
+        tr = trade.get(a)
+        rl = real.get(a) or {}
+        bk = book.get(a) or {"n": 0, "cost": 0.0, "value": 0.0, "stale": 0, "unpriced": 0, "est": 0}
+        ln, lt, e = lb_now.get(a), lb_then.get(a), enr.get(a)
+        tp = sorted(tok_pnl.get(a) or [], key=lambda x: -x[1])
+        wallets.append({
+            "address": a, "label": meta["label"], "sources": sorted(meta["sources"]),
+            "launcher": a in launcher_wallets,
+            "rank": ln[0] if ln else None, "rank_then": lt[0] if lt else None,
+            "best_rank": e[0] if e else None, "in_top": e[2] if e else None,
+            "agora_pnl": ln[1] if ln else None, "agora_pnl_then": lt[1] if lt else None,
+            "agora_pnl_7d": (ln[1] - lt[1]) if ln and lt and ln[1] is not None and lt[1] is not None else None,
+            "agora_worth": ln[2] if ln else None, "agora_volume": ln[3] if ln else None,
+            "agora_volume_7d": (ln[3] - lt[2]) if ln and lt and ln[3] is not None and lt[2] is not None else None,
+            "buys": tr[0] if tr else 0, "sells": tr[1] if tr else 0,
+            "hype_in": round(tr[2], 2) if tr else 0, "hype_out": round(tr[3], 2) if tr else 0,
+            "tokens": tr[4] if tr else 0, "last_trade": tr[5] if tr else None,
+            "snipes": snipes.get(a, 0),
+            "closes": rl.get("closes", 0), "wins": rl.get("wins", 0),
+            "realized_hype": round(rl.get("pnl_hype", 0), 2), "realized_usd": round(rl.get("pnl_usd", 0)),
+            "est_closes": rl.get("est_n", 0), "est_realized_hype": round(rl.get("est_hype", 0), 2),
+            "daily_usd": [round(real_daily[a].get(d, 0)) for d in days],
+            "open_n": bk["n"], "open_cost_hype": round(bk["cost"], 2), "open_value_hype": round(bk["value"], 2),
+            "unrealized_hype": round(bk["value"] - bk["cost"], 2), "open_stale": bk["stale"], "open_unpriced": bk["unpriced"],
+            "open_est_basis": bk["est"],
+            "best": [{"token": t, "sym": syms.get(t), "pnl": round(p, 2)} for t, p in tp[:3] if p > 0],
+            "worst": [{"token": t, "sym": syms.get(t), "pnl": round(p, 2)} for t, p in tp[::-1][:3] if p < 0],
+        })
+
+    # ---------- assemble launchers ----------
+    montra = mk.montra
+    card_calls, card_keys = 0, set()
+    launchers = []
+    for cl in clusters:
+        recs = sorted(cl["recs"], key=lambda r: r["at"] or 0)
+        rows = []
+        for r in recs:
+            t = r["token"]
+            sym, lp = prof.get(t, (None, None))
+            m = mkt.get(t) or {}
+            fee = None
+            if montra is not None and (lp or "").lower() == "montra" and card_calls < 450:
+                try:
+                    cd = montra.card(t) or {}
+                    card_calls += 1
+                    st = cd.get("stats") or {}
+                    card_keys |= set(st.keys())
+                    fee = {"claimed": f(st.get("creatorClaimed")), "pips": cd.get("totalFeePips"),
+                           "rcpt": cd.get("recipientKind"), "holders": cd.get("holders"),
+                           "stats": {k: v for k, v in st.items() if isinstance(v, (int, float, str)) and k.lower().find("fee") + k.lower().find("claim") > -2}}
+                    time.sleep(0.2)
+                except Exception as e:  # noqa: BLE001
+                    notes.append(f"card {type(e).__name__}")
+            fl = tflow.get(t) or {}
+            rows.append({"token": t, "sym": sym, "lp": lp, "at": r["at"], "creator": r["creator"],
+                         "funded_min": round((r["at"] - r["funded_at"]) / 60, 1) if r["at"] and r["funded_at"] else None,
+                         "now_usd": round(m["now"] * hype_now) if m.get("now") else None,
+                         "peak_usd": round(m["peak"] * hype_now) if m.get("peak") else None,
+                         "fee": fee, "trk_buyers": fl.get("buyers", 0), "trk_buy": round(fl.get("buy", 0), 2),
+                         "trk_sell": round(fl.get("sell", 0), 2), "trk_pnl": round(fl.get("pnl", 0), 2)})
+        launchers.append({"key": cl["key"], "by": cl["by"], "creators": len({r["creator"] for r in recs if r["creator"]}),
+                          "tracked": cl["key"] in tracked, "tokens": rows})
+    out("CARDS", calls=card_calls, stat_keys=",".join(sorted(card_keys))[:400])
+
+    doc = {"generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "days": DAYS, "hype_usd": hype_now,
+           "day_labels": days, "lb_now": str(snap_now[0][1]) if snap_now else None,
+           "lb_then": str(snap_then[0][1]) if snap_then else None, "wallets": wallets, "launchers": launchers,
+           "notes": notes}
+    out("PUBLIC", tracked=len(wallets), active_7d=sum(1 for w in wallets if w["buys"] or w["sells"]),
+        with_agora_delta=sum(1 for w in wallets if w["agora_pnl_7d"] is not None),
+        launchers=len(launchers), launcher_tokens=sum(len(x["tokens"]) for x in launchers), notes=len(notes))
+    blob = seal(doc)
+    for i in range(0, len(blob), 600):
+        print(f"WP_ENC|{i // 600:04d}|{blob[i:i + 600]}", flush=True)
+    out("DONE", secs=round(time.time() - started), chunks=len(blob) // 600 + 1)
 except Exception:
-    print("M7_ERR|" + traceback.format_exc().replace("\n", " ")[-650:])
+    print("WP_ERR|" + traceback.format_exc().replace("\n", " ")[-650:])
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
