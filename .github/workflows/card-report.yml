@@ -251,7 +251,7 @@ jobs:
         # Metrics for the last DASH_DAYS days, read-only on the VPS like the recap, then one static
         # page next to the recaps. A failure here never undoes the recap or blocks the analyst.
         id: dashboard
-        if: steps.publish.outputs.stamp != '' && inputs.dashboard != false
+        if: steps.publish.outputs.stamp != '' && (inputs.dashboard != false || github.event_name == 'push')
         continue-on-error: true
         env:
           SSHPASS: ${{ secrets.VPS_PASSWORD }}
