@@ -4,6 +4,7 @@ Every token that got a Telegram card, in 4-hour windows (UTC+7). Newest first; [
 
 Market analysis after each recap: [latest](analysis/latest.md) · [pick scorecard](analysis/scorecard.md) · [paper strategy log](analysis/strategy.md).
 
+- [2026-12-13 19:00](reports/2026-12-13/1900.md)
 - [2026-12-13 07:00](reports/2026-12-13/0700.md)
 - [2026-12-12 11:00](reports/2026-12-12/1100.md)
 - [2026-12-11 15:00](reports/2026-12-11/1500.md)
