@@ -703,33 +703,366 @@ PY
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-import base64
-import hashlib
-import hmac
+"""Market metrics for the dashboard: one JSON document describing the last N days on Elysium.
+
+Runs on the VPS inside the tracker image, like scripts/card_report.py: the card-report workflow
+uploads this file, runs it once in a throwaway container with the image's package and config,
+and keeps what it prints. The database is opened in read-only transactions and the only network
+calls are Agora's public token list (through the tracker's own market client). Nothing is
+written, sent or signed. The JSON goes to stdout; diagnostics go to stderr.
+
+    python market_metrics.py [--days 7] [--top 30] [--config /config/config.yaml]
+
+Public output: the document is published on the public `reports` branch, so it carries token
+contract addresses and aggregates only. `assert_public_safe` refuses to print any other address.
+"""
+from __future__ import annotations
+
+import argparse
 import json
-import os
+import logging
+import math
+import re
+import sys
 import time
-import traceback
-import zlib
-from collections import Counter, defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
 
-import sqlalchemy as sa
+log = logging.getLogger("market_metrics")
+UTC = timezone.utc
+SCHEMA_VERSION = 1
+UNIVERSE_BY_VOLUME = 300        # Agora's top tokens by 7d volume ...
+UNIVERSE_BY_MCAP = 200          # ... plus its top by market cap (the API sorts by "mcap")
+MIN_MOVER_USD = 50_000          # gainers / losers floor: below this one wallet moves the price
+SURVIVAL_LOW_USD = 10_000
+SURVIVAL_HIGH_USD = 100_000
+SPAM_HOLDERS = 20_000           # many holders, almost no volume: an airdrop list, not buyers
+SPAM_MAX_VOL7_USD = 50_000
+BOT_CHURN_TRADES = 5_000        # Agora caps trades24 at 5,000
+BOT_CHURN_AVG_USD = 10.0        # ... and an average trade this small is a bot, not demand
+ELEOS_FLOOR_USD = 5_000
+_HEX40 = re.compile(r"0x[0-9a-fA-F]{40}")
 
-from agora_tracker.dburl import resolve_database_url
 
-W0 = "2026-11-30T08:44:50+00:00"
-W1 = "2026-12-07T08:44:50+00:00"
+# --- pure helpers (unit-tested without a database) -------------------------------------------
+
+def day_range(start: date, end: date) -> list[str]:
+    """Every UTC day from start to end inclusive, ISO formatted."""
+    n = (end - start).days
+    return [(start + timedelta(days=i)).isoformat() for i in range(max(0, n) + 1)]
+
+
+def zero_fill(days: list[str], rows: dict[str, dict], zero: dict) -> list[dict]:
+    """One row per day, in order; missing days get a copy of `zero`."""
+    return [{"d": d, **(rows.get(d) or dict(zero))} for d in days]
+
+
+def pct(now: float | None, then: float | None) -> float | None:
+    if not now or not then or then <= 0 or not math.isfinite(now / then):
+        return None
+    return round((now / then - 1) * 100, 1)
+
+
+def exclusion(t: dict) -> str | None:
+    """Why a token's market figures can't be trusted for the rankings, or None.
+
+    t: the row's market fields in USD (mcap, vol24, vol7, trades24, holders, launchpad)."""
+    lp = (t.get("launchpad") or "").lower()
+    mcap, vol24, vol7 = t.get("mcap") or 0, t.get("vol24") or 0, t.get("vol7") or 0
+    trades24, holders = t.get("trades24") or 0, t.get("holders") or 0
+    if lp == "eleos" and (mcap < ELEOS_FLOOR_USD or (vol24 == 0 and trades24 == 0)):
+        return "Eleos token at the floor or not trading: its market cap is a stale mark"
+    if vol24 == 0 and trades24 == 0:
+        return "no trades in 24 h: the market cap is a stale mark"
+    if holders > SPAM_HOLDERS and vol7 < SPAM_MAX_VOL7_USD:
+        return "holder count far above trading activity (airdropped or spam holders)"
+    if trades24 >= BOT_CHURN_TRADES and vol24 / max(trades24, 1) < BOT_CHURN_AVG_USD:
+        return "trade count driven by tiny bot trades"
+    return None
+
+
+def assert_public_safe(doc: dict, allowed: set[str]) -> None:
+    """Raise if the document holds any 0x… address that is not one of the listed tokens."""
+    found = {m.lower() for m in _HEX40.findall(json.dumps(doc))}
+    leaked = found - {a.lower() for a in allowed}
+    if leaked:
+        raise ValueError(f"refusing to print {len(leaked)} address(es) that are not listed tokens")
+
+
+@dataclass
+class Section:
+    """Runs one part of the document; a failure is logged and noted instead of aborting."""
+    notes: list[str]
+
+    def __call__(self, name: str, fn: Callable[[], Any], default: Any) -> Any:
+        t0 = time.monotonic()
+        try:
+            out = fn()
+            log.info("%s: ok in %.1f s", name, time.monotonic() - t0)
+            return out
+        except Exception as e:  # noqa: BLE001 - one broken panel must not blank the page
+            # the message helps debugging; addresses in it are shortened (the log is public)
+            msg = _HEX40.sub(lambda m: m.group(0)[:6] + "…", str(e)).replace("\n", " ")[:160]
+            log.warning("%s failed: %s: %s", name, type(e).__name__, msg)
+            self.notes.append(f"{name} unavailable ({type(e).__name__})")
+            return default
+
+
+# --- market list -----------------------------------------------------------------------------
+
+def universe(mk: Any) -> tuple[dict[str, Any], dict]:
+    """address -> TokenInfo from Agora's 7d lists, and the list metadata (chain totals)."""
+    pool: dict[str, Any] = {}
+    meta: dict = {}
+    for sort, n in (("volume", UNIVERSE_BY_VOLUME), ("mcap", UNIVERSE_BY_MCAP)):
+        toks, m = mk.top_tokens(n, window="7d", sort=sort)
+        log.info("universe: %d tokens by %s", len(toks), sort)
+        meta = meta or m
+        for t in toks:
+            pool.setdefault(t.address, t)
+    if not pool:
+        raise RuntimeError("Agora token list unavailable")
+    return pool, meta
+
+
+def clean_text(s: str | None, limit: int) -> str:
+    """API text with any embedded address shortened (names are attacker-controlled)."""
+    return _HEX40.sub(lambda m: m.group(0)[:6] + "…" + m.group(0)[-4:], s or "")[:limit]
+
+
+def market_fields(t: Any, hype: float) -> dict:
+    usd = lambda v: round(v * hype) if v is not None else None  # noqa: E731
+    return {"address": t.address.lower(), "symbol": clean_text(t.symbol, 24) or "?", "name": clean_text(t.name, 48),
+            "launchpad": (t.launchpad or "other").lower(),
+            "age_d": round((time.time() - t.created_at) / 86400, 1) if t.created_at else None,
+            "mcap": usd(t.mcap_hype), "vol24": usd(t.vol_24h_hype), "vol7": usd(t.vol_7d_hype),
+            "ch24": round(t.change_24h * 100, 1) if t.change_24h is not None else None,
+            "ch7_api": round(t.change_7d * 100, 1) if t.change_7d is not None else None,
+            "holders": t.holders, "trades24": t.trades_24h}
+
+
+def chain_block(meta: dict, hype: float) -> dict:
+    totals = (meta or {}).get("totals") or {}
+    pads = totals.get("padVolume24h") or {}
+    by_pad = sorted(((k, round(float(v or 0) * hype)) for k, v in pads.items()), key=lambda kv: -kv[1])
+    return {"volume24h_usd": round(float(totals.get("volume24h") or 0) * hype),
+            "volume24h_by_launchpad": [{"launchpad": k, "usd": v} for k, v in by_pad if v > 0],
+            "tokens_total": totals.get("tokens"),
+            "tokens_by_launchpad": totals.get("launchpads") or {}}
+
+
+# --- database --------------------------------------------------------------------------------
+
+class Db:
+    """Read-only queries. `q(sql, **params)` returns rows."""
+
+    def __init__(self, q: Callable[..., list], days: int):
+        self.q, self.days = q, days
+        self.since = f"{days} days"
+
+    def hype_hourly(self) -> list[dict]:
+        rows = self.q("""SELECT date_trunc('hour', observed_at), (array_agg(hype_usd::float ORDER BY observed_at DESC))[1]
+                         FROM hype_usd_rates WHERE observed_at > now() - CAST(:span AS interval) GROUP BY 1 ORDER BY 1""", span=self.since)
+        return [{"t": r[0].astimezone(UTC).strftime("%Y-%m-%dT%H:00Z"), "usd": round(r[1], 3)} for r in rows]
+
+    def tracked_daily(self) -> dict[str, dict]:
+        rows = self.q("""SELECT date_trunc('day', block_time)::date,
+                           count(*) FILTER (WHERE kind='BUY'), count(*) FILTER (WHERE kind='SELL'),
+                           coalesce(sum(hype_wei) FILTER (WHERE kind='BUY'),0)::float/1e18,
+                           coalesce(sum(hype_wei) FILTER (WHERE kind='SELL'),0)::float/1e18,
+                           count(DISTINCT wallet), count(DISTINCT token)
+                         FROM trades WHERE block_time >= date_trunc('day', now() - CAST(:span AS interval))
+                         GROUP BY 1""", span=self.since)
+        return {r[0].isoformat(): {"buys": r[1], "sells": r[2], "buy_hype": round(r[3]), "sell_hype": round(r[4]),
+                                   "wallets": r[5], "tokens": r[6]} for r in rows}
+
+    def launches_daily(self) -> list[dict]:
+        rows = self.q("""SELECT date_trunc('day', launched_at)::date, lower(coalesce(launchpad,'other')), count(*)
+                         FROM token_profiles WHERE launched_at >= date_trunc('day', now() - CAST(:span AS interval))
+                         GROUP BY 1,2""", span=self.since)
+        return [{"d": r[0].isoformat(), "launchpad": r[1], "n": r[2]} for r in rows]
+
+    def cards_daily(self) -> dict[str, dict]:
+        rows = self.q("""SELECT date_trunc('day', sent_at)::date, coalesce(payload->>'type','text'), count(*),
+                           count(DISTINCT payload->>'token')
+                         FROM notification_outbox WHERE status='sent' AND sent_at >= date_trunc('day', now() - CAST(:span AS interval))
+                         GROUP BY 1,2""", span=self.since)
+        out: dict[str, dict] = {}
+        for d, kind, n, toks in rows:
+            row = out.setdefault(d.isoformat(), {"cards": 0, "trade": 0, "paper": 0, "other": 0, "tokens": 0})
+            row["cards"] += n
+            row[kind if kind in ("trade", "paper") else "other"] += n
+            row["tokens"] += toks or 0       # per type; a token with two kinds counts twice (upper bound)
+        return out
+
+    def survival(self, hype: float) -> dict:
+        r = self.q("""WITH l AS (SELECT address FROM token_profiles WHERE launched_at > now() - CAST(:span AS interval)),
+                        s AS (SELECT DISTINCT ON (token) token, mcap_hype::float m,
+                                     max(mcap_hype::float) OVER (PARTITION BY token) pk
+                              FROM token_market_snapshots WHERE token IN (SELECT address FROM l)
+                              ORDER BY token, captured_at DESC)
+                      SELECT (SELECT count(*) FROM l), count(*),
+                             count(*) FILTER (WHERE m*:h < :lo),
+                             count(*) FILTER (WHERE m*:h >= :lo AND m*:h <= :hi),
+                             count(*) FILTER (WHERE m*:h > :hi),
+                             count(*) FILTER (WHERE pk*:h > :hi),
+                             count(*) FILTER (WHERE pk > 0 AND m < pk*0.2)
+                      FROM s""", span=self.since, h=hype, lo=SURVIVAL_LOW_USD, hi=SURVIVAL_HIGH_USD)[0]
+        return {"launched": r[0], "observed": r[1], "now_lt_10k": r[2], "now_10k_100k": r[3], "now_gt_100k": r[4],
+                "peaked_gt_100k": r[5], "down_80_from_peak": r[6]}
+
+    def token_history(self, token: str) -> dict:
+        """Daily last market cap (HYPE) in the window, preferring Montra's own figures when it has them
+        (Agora's are in MONTRA units for MONTRA-quoted pools), plus the window's first/high/low."""
+        src = self.q("""SELECT CASE WHEN bool_or(source='montra') THEN 'montra' ELSE min(source) END
+                        FROM token_market_snapshots WHERE token=:a AND captured_at > now() - CAST(:span AS interval)""",
+                     a=token, span=self.since)[0][0]
+        if not src:
+            return {"daily": [], "first": None, "hi": None, "lo": None}
+        rows = self.q("""SELECT date_trunc('day', captured_at)::date, (array_agg(mcap_hype::float ORDER BY captured_at DESC))[1],
+                                max(mcap_hype)::float, min(mcap_hype)::float, (array_agg(mcap_hype::float ORDER BY captured_at ASC))[1]
+                         FROM token_market_snapshots WHERE token=:a AND source=:src AND mcap_hype > 0
+                           AND captured_at > now() - CAST(:span AS interval) GROUP BY 1 ORDER BY 1""", a=token, src=src, span=self.since)
+        if not rows:
+            return {"daily": [], "first": None, "hi": None, "lo": None}
+        return {"daily": [(r[0].isoformat(), r[1]) for r in rows], "first": rows[0][4],
+                "hi": max(r[2] for r in rows), "lo": min(r[3] for r in rows)}
+
+    def tracked_flow(self, token: str) -> dict:
+        r = self.q("""SELECT count(DISTINCT wallet) FILTER (WHERE kind='BUY'), count(DISTINCT wallet) FILTER (WHERE kind='SELL'),
+                             coalesce(sum(hype_wei) FILTER (WHERE kind='BUY'),0)::float/1e18,
+                             coalesce(sum(hype_wei) FILTER (WHERE kind='SELL'),0)::float/1e18
+                      FROM trades WHERE token=:a AND block_time > now() - CAST(:span AS interval)""", a=token, span=self.since)[0]
+        hold = self.q("SELECT count(*) FROM wallet_positions WHERE token=:a AND qty > 0", a=token)[0][0]
+        cards = self.q("""SELECT count(*) FROM notification_outbox WHERE status='sent' AND payload->>'token'=:a
+                          AND sent_at > now() - CAST(:span AS interval)""", a=token, span=self.since)[0][0]
+        return {"buyers": r[0], "sellers": r[1], "net_hype": round(r[2] - r[3]), "holding": hold, "cards": cards}
+
+
+def enrich(row: dict, db: Db, hype: float, days: int) -> dict:
+    """Adds the window history, the change we trust, and tracked flow to one market row."""
+    h = db.token_history(row["address"])
+    young = row["age_d"] is not None and row["age_d"] < days
+    if young:
+        row["ch7"], row["ch7_basis"] = row["ch7_api"], "since launch"
+    else:
+        row["ch7"] = pct(row["mcap"], (h["first"] or 0) * hype) if h["first"] else row["ch7_api"]
+        row["ch7_basis"] = "snapshots" if h["first"] else "agora"
+    row["spark"] = [round(v * hype) for _, v in h["daily"]]
+    row["peak"] = round(h["hi"] * hype) if h["hi"] else None
+    row["from_peak"] = pct(row["mcap"], row["peak"])
+    row["tracked"] = db.tracked_flow(row["address"])
+    row["young"] = young
+    return row
+
+
+# --- assembly --------------------------------------------------------------------------------
+
+def collect(cfg: Any, mk: Any, q: Callable[..., list], *, days: int, top: int,
+            now: datetime | None = None) -> dict:
+    now = now or datetime.now(UTC)
+    notes: list[str] = []
+    sec = Section(notes)
+    db = Db(q, days)
+    hype = mk.hype_usd()
+    if not hype:
+        raise RuntimeError("HYPE/USD rate unavailable")
+    days_list = day_range((now - timedelta(days=days)).date(), now.date())
+
+    pool, meta = sec("universe", lambda: universe(mk), ({}, {}))
+    rows = [market_fields(t, hype) for t in pool.values() if t.mcap_hype]
+    excluded, ranked = [], []
+    for r in sorted(rows, key=lambda r: -(r["mcap"] or 0)):
+        why = exclusion(r)
+        (excluded if why else ranked).append({**r, "excluded": why} if why else r)
+    top_rows = ranked[:top]
+    movers = [r for r in ranked if (r["mcap"] or 0) >= MIN_MOVER_USD]
+    detail = {r["address"]: r for r in top_rows}
+    for r in movers[:80]:                       # enough to find the week's established movers
+        detail.setdefault(r["address"], r)
+    for r in list(detail.values()):
+        sec(f"token {r['symbol']}", lambda r=r: enrich(r, db, hype, days), None)
+
+    established = [r for r in detail.values() if not r.get("young") and r.get("ch7") is not None
+                   and (r["mcap"] or 0) >= MIN_MOVER_USD]
+    gainers = sorted(established, key=lambda r: -r["ch7"])[:10]
+    losers = sorted(established, key=lambda r: r["ch7"])[:10]
+    new = sorted((r for r in detail.values() if r.get("young")), key=lambda r: -(r["mcap"] or 0))[:12]
+
+    hourly = sec("hype", db.hype_hourly, [])
+    tracked = sec("tracked flow", db.tracked_daily, {})
+    zero_t = {"buys": 0, "sells": 0, "buy_hype": 0, "sell_hype": 0, "wallets": 0, "tokens": 0}
+    doc = {
+        "schema": SCHEMA_VERSION,
+        "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "window_days": days,
+        "hype_usd": round(hype, 4),
+        "hype": {"hourly": hourly,
+                 "change_pct": pct(hourly[-1]["usd"], hourly[0]["usd"]) if len(hourly) > 1 else None},
+        "chain": sec("chain", lambda: chain_block(meta, hype), {}),
+        "tracked_daily": zero_fill(days_list, tracked, zero_t),
+        "launches_daily": sec("launches", db.launches_daily, []),
+        "cards_daily": zero_fill(days_list, sec("cards", db.cards_daily, {}),
+                                 {"cards": 0, "trade": 0, "paper": 0, "other": 0, "tokens": 0}),
+        "survival": sec("survival", lambda: db.survival(hype), {}),
+        "top": [detail[r["address"]] for r in top_rows],
+        "gainers": [r["address"] for r in gainers],
+        "losers": [r["address"] for r in losers],
+        "new": [r["address"] for r in new],
+        "tokens": {a: r for a, r in detail.items() if a not in {x["address"] for x in top_rows}},
+        "excluded": [{k: r[k] for k in ("address", "symbol", "launchpad", "mcap", "excluded")}
+                     for r in excluded if (r["mcap"] or 0) >= MIN_MOVER_USD][:40],
+        "universe_size": len(rows),
+        "notes": notes,
+    }
+    allowed = {r["address"] for r in rows}
+    assert_public_safe(doc, allowed)
+    return doc
+
+
+def make_query(conn: Any, text: Callable[[str], Any]) -> Callable[..., list]:
+    """q(sql, **params) -> rows. The SQL is positional-only, so any bind name is allowed."""
+    def q(sql: str, /, **params: Any) -> list:
+        return conn.execute(text(sql), params).all()
+    return q
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--top", type=int, default=30)
+    ap.add_argument("--config", default="/config/config.yaml")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
+    if not 1 <= args.days <= 30 or not 5 <= args.top <= 60:
+        ap.error("--days must be 1-30 and --top 5-60")
+
+    import sqlalchemy as sa
+
+    from agora_tracker.config import load_config
+    from agora_tracker.dburl import resolve_database_url
+    from agora_tracker.market import AgoraMarket
+
+    cfg = load_config(args.config)
+    mk = AgoraMarket(cfg.market)
+    eng = sa.create_engine(resolve_database_url(),
+                           connect_args={"options": "-c default_transaction_read_only=on -c statement_timeout=60000"})
+    with eng.connect() as c:
+        doc = collect(cfg, mk, make_query(c, sa.text), days=args.days, top=args.top)
+    json.dump(doc, sys.stdout, separators=(",", ":"))
+    sys.stdout.write("\n")
+    log.info("metrics: %d top tokens, %d notes", len(doc["top"]), len(doc["notes"]))
+    return 0
+
+
+
+
+# ======================= probe runner =======================
+import base64, hashlib, hmac, os, traceback, zlib
+from collections import defaultdict
 LAUNCH = "0x9c73d179b2911e89a4edc47cfd78765990bc6761"
-T0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-ZERO = "0x" + "0" * 40
-started = time.time()
-notes = []
-
-
-def out(tag, **kw):
-    print(f"CP_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
-
-
 def seal(obj):
     payload = zlib.compress(json.dumps(obj, default=str, separators=(",", ":")).encode(), 9)
     k = os.urandom(32)
@@ -741,139 +1074,103 @@ def seal(obj):
     return base64.b64encode(ek.to_bytes(384, "big") + bytes.fromhex(mac) + ct).decode()
 
 
+def wk(tag, **kw):
+    print(f"WK_{tag}|" + " ".join(f"{k}={v}" for k, v in kw.items())[:690], flush=True)
+
+
 try:
+    import sqlalchemy as sa
     from agora_tracker.config import load_config
-    from agora_tracker.rpc import RpcClient
-    from agora_tracker.serial import _Patient, archive_urls, funding_of
+    from agora_tracker.dburl import resolve_database_url
+    from agora_tracker.market import AgoraMarket
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
     cfg = load_config("/config/config.yaml")
-    eng = sa.create_engine(resolve_database_url(),
-                           connect_args={"options": "-c default_transaction_read_only=on -c statement_timeout=180000"})
+    mk = AgoraMarket(cfg.market)
+    eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on -c statement_timeout=180000"})
     with eng.connect() as c:
-        q = lambda sql_, **p: c.execute(sa.text(sql_), p).all()  # noqa: E731
-        tracked = {r[0] for r in q("""SELECT address FROM wallet_enrollment WHERE status='active'
-                                      UNION SELECT address FROM wallet_watchlist WHERE removed_at IS NULL AND status='active'""")}
-        tok = {r[0]: r[1] for r in q("SELECT wallet, count(DISTINCT token) FROM trades WHERE block_time > :a AND block_time <= :b GROUP BY wallet", a=W0, b=W1)}
-        sn = {r[0]: r[1] for r in q("""
-            WITH fb AS (SELECT wallet, token, min(block_time) t FROM trades WHERE kind='BUY' AND block_time > :a AND block_time <= :b GROUP BY wallet, token)
-            SELECT fb.wallet, count(*) FILTER (WHERE fb.t < p.launched_at + interval '60 seconds')
-            FROM fb JOIN token_profiles p ON p.address=fb.token WHERE p.launched_at IS NOT NULL GROUP BY fb.wallet""", a=W0, b=W1)}
-        C = sorted(w for w in tracked if w in tok and sn.get(w, 0) / max(1, tok[w]) >= 0.6)
-        ci = {w: i for i, w in enumerate(C)}
-        # every self-launch position: first buy sent to the create+buy contract
-        rows = q("""
-            WITH b AS (SELECT DISTINCT ON (t.wallet, t.token) t.wallet, t.token, t.block_number, t.tx_hash, coalesce(t.hype_wei,0)::float/1e18 h
-                       FROM trades t JOIN transactions x ON x.chain_id=t.chain_id AND x.tx_hash=t.tx_hash
-                       WHERE t.wallet = ANY(CAST(:w AS text[])) AND t.kind='BUY' AND t.block_time > :a AND t.block_time <= :b
-                         AND lower(x.to_address) = :L ORDER BY t.wallet, t.token, t.block_number),
-                 s AS (SELECT wallet, token, min(block_number) b1, max(block_number) b2, sum(coalesce(hype_wei,0))::float/1e18 h, sum(qty)::float q
-                       FROM trades WHERE wallet = ANY(CAST(:w AS text[])) AND kind='SELL' AND block_time > :a AND block_time <= :b GROUP BY 1,2)
-            SELECT b.wallet, b.token, b.block_number, b.tx_hash, b.h, s.b1, s.b2, s.h, s.q FROM b JOIN s ON s.wallet=b.wallet AND s.token=b.token
-            ORDER BY b.wallet, b.block_number""", w=C, a=W0, b=W1, L=LAUNCH)
-        out("LAUNCHES", cohort=len(C), closed_launches=len(rows))
-    by_w = defaultdict(list)
-    for r in rows:
-        by_w[r[0]].append(r)
-    sample = []
-    for w, lst in by_w.items():                 # earliest, middle, latest closed launch of each wallet (+2 more for the 8 biggest)
-        n = len(lst)
-        idx = sorted({0, n // 2, n - 1} | ({n // 4, 3 * n // 4} if n >= 150 else set()))
-        sample += [lst[i] for i in idx if i < n]
-
-    def client(urls):
-        return RpcClient(urls, 10.0, 2, cfg.chain.rpc_batch_size, expected_chain_id=cfg.chain.chain_id)
-    rpc = _Patient(client(cfg.chain.rpc_urls), (1.0, 3.0, 9.0), time.sleep)
-    toks_out = []
-    buyers_all = Counter()
-    buyer_tokens = defaultdict(set)
-    t_end = time.time() + 540
-    code_cache = {}
-
-    def is_contract(a):
-        if a not in code_cache:
-            try:
-                code_cache[a] = len(rpc.call("eth_getCode", [a, "latest"]) or "0x") > 2
-            except Exception:  # noqa: BLE001
-                code_cache[a] = None
-        return code_cache[a]
-
-    for (w, t, b0, txh, hb, s1, s2, hs, qs) in sample:
-        if time.time() > t_end:
-            notes.append("token sample cut at 540 s")
-            break
-        try:
-            logs = rpc.call("eth_getLogs", [{"address": t, "fromBlock": hex(b0), "toBlock": hex(s2 + 600), "topics": [T0]}]) or []
-        except Exception as e:  # noqa: BLE001
-            notes.append(f"logs {type(e).__name__}")
-            continue
-        ev = [(int(lg["blockNumber"], 16), int(lg["logIndex"], 16), ("0x" + lg["topics"][1][-40:]).lower(), ("0x" + lg["topics"][2][-40:]).lower(),
-               int(lg["data"], 16), lg["transactionHash"]) for lg in logs]
-        ev.sort()
-        frm = Counter(f for _, _, f, to, _, _ in ev if f not in (ZERO, w))
-        pool = None
-        for a, _ in frm.most_common(4):
-            if is_contract(a):
-                pool = a
-                break
-        buyers = {}
-        for blk, li, f, to, amt, h in ev:
-            if f == pool and to not in (w, ZERO, pool):
-                b = buyers.setdefault(to, {"first": blk, "n": 0, "amt": 0, "sold": 0, "txs": set()})
-                b["n"] += 1
-                b["amt"] += amt
-                b["txs"].add(h)
-            if to == pool and f in buyers:
-                buyers[f]["sold"] += amt
-        supply = sum(amt for _, _, f, _, amt, _ in ev if f == ZERO) or None
-        recs = []
-        for a, b in buyers.items():
-            buyers_all[a] += 1
-            buyer_tokens[a].add(t)
-            recs.append({"a": a, "dblk": b["first"] - b0, "before_exit": b["first"] < s1, "n": b["n"],
-                         "share": round(b["amt"] / supply, 6) if supply else None, "sold_share": round(b["sold"] / max(1, b["amt"]), 3),
-                         "cohort": a in ci})
-        toks_out.append({"w": ci[w], "t": t, "b0": b0, "exit_first": s1 - b0, "exit_last": s2 - b0, "cost": round(hb, 3), "proceeds": round(hs, 3),
-                         "pool": pool, "pool_contract": pool is not None, "supply": supply, "nbuyers": len(recs),
-                         "nbuyers_before_exit": sum(1 for x in recs if x["before_exit"]), "buyers": recs, "nlogs": len(ev)})
-    out("SAMPLE", tokens=len(toks_out), distinct_buyers=len(buyers_all),
-        buyers_in_cohort=sum(1 for a in buyers_all if a in ci), repeat_buyers_5plus=sum(1 for a, n in buyers_all.items() if n >= 5))
-    # profile the most frequent buyers
-    top = [a for a, _ in buyers_all.most_common(60)]
-    prof = {}
-    for a in top:
-        try:
-            prof[a] = {"contract": is_contract(a), "nonce": int(str(rpc.call("eth_getTransactionCount", [a, "latest"])), 16),
-                       "bal": int(str(rpc.call("eth_getBalance", [a, "latest"])), 16) / 1e18, "tokens": len(buyer_tokens[a])}
-        except Exception as e:  # noqa: BLE001
-            prof[a] = {"err": type(e).__name__}
-    # funding: retry the cohort's untraced wallets, then the top buyers' funders, patiently
-    fund = {}
-    try:
-        arch = archive_urls(cfg.chain.rpc_urls, client)
-        if arch:
-            ar = _Patient(client(arch), (2.0, 6.0, 15.0), time.sleep)
-            head = int(str(ar.call("eth_blockNumber", [])), 16)
-            t_f = time.time() + 480
-            for a in C + top[:25]:
-                if time.time() > t_f:
-                    notes.append("funding cut at 480 s")
-                    break
-                try:
-                    fund[a] = funding_of(ar, a, None, head, pause=lambda: time.sleep(0.15))
-                except Exception as e:  # noqa: BLE001
-                    fund[a] = {"kind": "error", "err": type(e).__name__}
-    except Exception as e:  # noqa: BLE001
-        notes.append(f"archive {type(e).__name__}")
-    out("FUNDING", traced=len(fund), ok=sum(1 for v in fund.values() if v.get("kind") == "transfer"),
-        cohort_ok=sum(1 for a in C if (fund.get(a) or {}).get("kind") == "transfer"))
-    doc = {"wallets": C, "tokens": toks_out, "buyer_counts": buyers_all.most_common(400), "buyer_profiles": prof,
-           "funding": fund, "notes": notes, "secs": round(time.time() - started)}
-    blob = seal(doc)
-    for i in range(0, len(blob), 600):
-        print(f"CP_ENC|{i // 600:05d}|{blob[i:i + 600]}", flush=True)
-    out("DONE", secs=round(time.time() - started), chunks=len(blob) // 600 + 1, notes=len(notes))
+        q = make_query(c, sa.text)
+        doc = collect(cfg, mk, q, days=7, top=30)
+        blob = json.dumps(doc, separators=(",", ":"))
+        for i in range(0, len(blob), 600):
+            print(f"MM_JSON|{i // 600:05d}|{blob[i:i + 600]}", flush=True)
+        wk("MARKET", top=len(doc["top"]), notes=len(doc["notes"]))
+        # ---------------- tracked wallets, this week vs last week ----------------
+        tracked = {}
+        for a, src, lab in q("""SELECT address, 'leaderboard', NULL FROM wallet_enrollment WHERE status='active'
+                                 UNION ALL SELECT address, source, label FROM wallet_watchlist WHERE removed_at IS NULL AND status='active'"""):
+            t = tracked.setdefault(a, {"src": set(), "lab": None}); t["src"].add(src); t["lab"] = t["lab"] or lab
+        W = sorted(tracked)
+        # self-launch positions: first buy sent to the Eleos create+buy contract, or the wallet is the recorded creator
+        selfl = set()
+        for w, t in q("""SELECT DISTINCT ON (t.wallet, t.token) t.wallet, t.token FROM trades t
+                         JOIN transactions x ON x.chain_id=t.chain_id AND x.tx_hash=t.tx_hash
+                         WHERE t.kind='BUY' AND t.wallet = ANY(CAST(:w AS text[])) AND t.block_time > now() - interval '15 days'
+                           AND lower(x.to_address) = :L ORDER BY t.wallet, t.token, t.block_number""", w=W, L=LAUNCH):
+            selfl.add((w, t))
+        for w, t in q("SELECT creator, token FROM ascend_launches WHERE creator = ANY(CAST(:w AS text[]))", w=W):
+            selfl.add((w.lower(), t.lower()))
+        for w, t in q("""SELECT lower(value->>'creator'), value->>'token' FROM service_state WHERE key LIKE 'launchfund:%'
+                         AND lower(value->>'creator') = ANY(CAST(:w AS text[]))""", w=W):
+            selfl.add((w, (t or "").lower()))
+        out = {}
+        for label, a, b in (("now", "7 days", "0 days"), ("prev", "14 days", "7 days")):
+            rows = q("""SELECT r.wallet, r.token, date_trunc('day', t.block_time)::date, r.status, r.pnl_wei::float/1e18
+                        FROM realized_pnl r JOIN trades t ON t.id=r.trade_id
+                        WHERE t.block_time > now() - CAST(:a AS interval) AND t.block_time <= now() - CAST(:b AS interval)
+                          AND r.wallet = ANY(CAST(:w AS text[]))""", a=a, b=b, w=W)
+            agg = defaultdict(lambda: {"pnl": 0.0, "self": 0.0, "n": 0, "wins": 0, "est": 0.0, "days": defaultdict(float), "tok": defaultdict(float)})
+            for w, tok, d, st, pnl in rows:
+                g = agg[w]
+                if st != "measured":
+                    g["est"] += pnl or 0; continue
+                g["n"] += 1; g["wins"] += (pnl or 0) > 0
+                if (w, tok) in selfl:
+                    g["self"] += pnl or 0
+                else:
+                    g["pnl"] += pnl or 0
+                    g["days"][d.isoformat()] += pnl or 0
+                    g["tok"][tok] += pnl or 0
+            act = {r[0]: r[1:] for r in q("""SELECT wallet, count(*) FILTER (WHERE kind='BUY'), count(*) FILTER (WHERE kind='SELL'),
+                     coalesce(sum(hype_wei) FILTER (WHERE kind='BUY'),0)::float/1e18, coalesce(sum(hype_wei) FILTER (WHERE kind='SELL'),0)::float/1e18,
+                     count(DISTINCT token), count(DISTINCT date_trunc('day', block_time))
+                     FROM trades WHERE block_time > now() - CAST(:a AS interval) AND block_time <= now() - CAST(:b AS interval)
+                       AND wallet = ANY(CAST(:w AS text[])) GROUP BY wallet""", a=a, b=b, w=W)}
+            sn = {r[0]: r[1] for r in q("""
+                WITH fb AS (SELECT wallet, token, min(block_time) t FROM trades WHERE kind='BUY'
+                            AND block_time > now() - CAST(:a AS interval) AND block_time <= now() - CAST(:b AS interval)
+                            AND wallet = ANY(CAST(:w AS text[])) GROUP BY wallet, token)
+                SELECT fb.wallet, count(*) FILTER (WHERE fb.t < p.launched_at + interval '60 seconds')
+                FROM fb JOIN token_profiles p ON p.address=fb.token WHERE p.launched_at IS NOT NULL GROUP BY fb.wallet""", a=a, b=b, w=W)}
+            res = {}
+            for w in set(agg) | set(act):
+                g = agg.get(w); ac = act.get(w)
+                best = sorted((g["tok"].items() if g else []), key=lambda kv: -kv[1])
+                res[w] = {"trade_pnl": round(g["pnl"], 2) if g else 0, "self_pnl": round(g["self"], 2) if g else 0,
+                          "closes": g["n"] if g else 0, "wins": g["wins"] if g else 0, "est": round(g["est"], 2) if g else 0,
+                          "days": {k: round(v, 2) for k, v in (g["days"].items() if g else [])},
+                          "best": [[t, round(v, 2)] for t, v in best[:3]], "worst": [[t, round(v, 2)] for t, v in best[::-1][:2] if v < 0],
+                          "tok_n": len(g["tok"]) if g else 0,
+                          "buys": ac[0] if ac else 0, "sells": ac[1] if ac else 0, "hin": round(ac[2], 1) if ac else 0,
+                          "hout": round(ac[3], 1) if ac else 0, "tokens": ac[4] if ac else 0, "active_days": ac[5] if ac else 0,
+                          "snipes": sn.get(w, 0)}
+            out[label] = res
+            wk("WALLETS", window=label, active=len(act), with_pnl=len(agg))
+        syms = {}
+        need = sorted({t for res in out.values() for v in res.values() for t, _ in v["best"] + v["worst"]})
+        for i in range(0, len(need), 500):
+            for a2, s2 in q("SELECT address, symbol FROM token_profiles WHERE address = ANY(CAST(:t AS text[]))", t=need[i:i + 500]):
+                syms[a2] = s2
+        lb = q("SELECT id FROM leaderboard_snapshots WHERE status IN ('ok','imported') ORDER BY captured_at DESC LIMIT 1")
+        ranks = {r[0]: r[1] for r in q("SELECT address, rank FROM leaderboard_snapshot_entries WHERE snapshot_id=:s", s=lb[0][0])} if lb else {}
+        hp = q("SELECT hype_usd::float FROM hype_usd_rates ORDER BY observed_at DESC LIMIT 1")
+    enc = seal({"tracked": {w: {"src": sorted(v["src"]), "lab": v["lab"], "rank": ranks.get(w)} for w, v in tracked.items()},
+                "win": out, "syms": syms, "hype": hp[0][0] if hp else None, "self_positions": len(selfl)})
+    for i in range(0, len(enc), 600):
+        print(f"WK_ENC|{i // 600:05d}|{enc[i:i + 600]}", flush=True)
+    wk("DONE", chunks=len(enc) // 600 + 1)
 except Exception as e:
     fr = traceback.extract_tb(e.__traceback__)[-1]
-    print(f"CP_ERR|{type(e).__name__} at line {fr.lineno}")
+    print(f"WK_ERR|{type(e).__name__} at line {fr.lineno}")
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
