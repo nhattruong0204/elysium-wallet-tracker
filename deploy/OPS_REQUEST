@@ -1,2 +1,2 @@
 action=wallet-probe
-# leaderboard cross-check: Agora rank, P&L and volume now vs 7 days ago, ranks 1-40, no addresses (read-only) 2026-12-16T14:10Z
+# decoder check: recorded HYPE per trade vs native balance change, leaderboard ranks 1-5, no addresses (read-only) 2026-12-16T14:20Z

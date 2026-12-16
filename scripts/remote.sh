@@ -703,24 +703,37 @@ PY
     need_docker
     rm -rf /tmp/elysium-probe && mkdir -p /tmp/elysium-probe
     cat > /tmp/elysium-probe/run.py <<'PY_THESIS'
-import traceback
+import time, traceback
 import sqlalchemy as sa
 from agora_tracker.dburl import resolve_database_url
 try:
+    from agora_tracker.config import load_config
+    from agora_tracker.rpc import RpcClient
+    from agora_tracker.serial import _Patient, archive_urls
+    cfg = load_config("/config/config.yaml")
+    client = lambda urls: RpcClient(urls, 10.0, 2, cfg.chain.rpc_batch_size, expected_chain_id=cfg.chain.chain_id)  # noqa: E731
+    ar = _Patient(client(archive_urls(cfg.chain.rpc_urls, client)), (2.0, 6.0, 15.0), time.sleep)
     eng = sa.create_engine(resolve_database_url(), connect_args={"options": "-c default_transaction_read_only=on"})
     with eng.connect() as c:
         q = lambda sql_, **p: c.execute(sa.text(sql_), p).all()  # noqa: E731
-        now = q("SELECT id, captured_at FROM leaderboard_snapshots WHERE status IN ('ok','imported') ORDER BY captured_at DESC LIMIT 1")[0]
-        then = q("""SELECT id, captured_at FROM leaderboard_snapshots WHERE status IN ('ok','imported')
-                    AND captured_at <= now() - interval '7 days' ORDER BY captured_at DESC LIMIT 1""")
-        print(f"LB_SNAP|now={now[1]} then={then[0][1] if then else None}")
-        old = {r[0]: r[1:] for r in q("SELECT address, pnl_usd::float, volume_usd::float FROM leaderboard_snapshot_entries WHERE snapshot_id=:s", s=then[0][0])} if then else {}
-        for a, rk, pnl, vol in q("SELECT address, rank, pnl_usd::float, volume_usd::float FROM leaderboard_snapshot_entries WHERE snapshot_id=:s AND rank <= 40 ORDER BY rank", s=now[0]):
-            o = old.get(a)
-            print(f"LB_ROW|rank={rk} pnl={round(pnl or 0)} vol={round(vol or 0)} pnl_7d_ago={round(o[0]) if o and o[0] is not None else 'absent'} vol_7d_ago={round(o[1]) if o and o[1] is not None else 'absent'}")
+        snap = q("SELECT id FROM leaderboard_snapshots WHERE status IN ('ok','imported') ORDER BY captured_at DESC LIMIT 1")[0][0]
+        top = q("SELECT address, rank FROM leaderboard_snapshot_entries WHERE snapshot_id=:s AND rank <= 5 ORDER BY rank", s=snap)
+        for w, rk in top:
+            rows = q("""SELECT t.kind, coalesce(t.hype_wei,0)::float/1e18, t.block_number, t.tx_hash,
+                               (SELECT count(*) FROM trades t2 WHERE t2.wallet=t.wallet AND t2.block_number=t.block_number)
+                        FROM trades t WHERE t.wallet=:w AND t.block_time > now() - interval '2 days' AND t.kind IN ('BUY','SELL')
+                        ORDER BY t.block_number DESC LIMIT 12""", w=w)
+            for kind, hy, blk, txh, same in rows:
+                b1 = int(str(ar.call("eth_getBalance", [w, hex(blk)])), 16) / 1e18
+                b0 = int(str(ar.call("eth_getBalance", [w, hex(blk - 1)])), 16) / 1e18
+                rc = ar.call("eth_getTransactionReceipt", [txh]) or {}
+                gas = int(rc.get("gasUsed", "0x0"), 16) * int(rc.get("effectiveGasPrice", "0x0"), 16) / 1e18
+                fee_paid = gas if (rc.get("from") or "").lower() == w else 0.0
+                print(f"BAL|rank={rk} kind={kind} recorded={hy:.4f} balance_delta={b1 - b0:+.4f} gas={fee_paid:.5f} trades_in_block={same} logs={len(rc.get('logs') or [])}", flush=True)
+                time.sleep(0.2)
 except Exception as e:
     fr = traceback.extract_tb(e.__traceback__)[-1]
-    print(f"LB_ERR|{type(e).__name__} at line {fr.lineno}")
+    print(f"BAL_ERR|{type(e).__name__} at line {fr.lineno}")
 PY_THESIS
     timeout 1500 docker compose run -T --rm --no-deps -e PYTHONPATH=/app -v /tmp/elysium-probe:/probe:ro --entrypoint python tracker /probe/run.py 2>&1 | cut -c1-700 || true
     rm -rf /tmp/elysium-probe
