@@ -1,16 +1,17 @@
-# Card recap · 19 Dec 2026 19:00–23:00 (UTC+7)
+# Card recap · 19 Dec 2026 23:00–20 Dec 03:00 (UTC+7)
 
-**7 tokens** got **12 cards**: 7 BUY, 3 SELL, 2 other. 0 of the tokens launched inside the window.
+**8 tokens** got **18 cards**: 8 BUY, 10 SELL, 0 other. 1 of the tokens launched inside the window.
 
 | Token | Age | First card in last 4 hours | Market cap at the card | ATH | Now | Wallets still holding | Cards: buy / sell |
 |---|---|---|---|---|---|---|---|
-| [EQTR](https://montramarkets.xyz/token/0xbf9bbdcca34ff3edf640ced2d78cc1b02b2382a9) `0xbf9b…82a9` | 47 h | 19:46 PAPER CLOSE | $1.3M | $2.2M | $1.4M | 13 of 15 | 2 / 0 (+1) |
-| [BLOB](https://montramarkets.xyz/token/0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac) `0x547a…aaac` | 40 d | 19:40 BUY | $1.4M | $2.6M | $1.2M | 20 of 36 | 1 / 0 (+1) |
-| [LiquidV](https://montramarkets.xyz/token/0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d) `0xd126…7f2d` | 40 d | 19:16 BUY | $1.1M | $3.9M | $1.1M | 23 of 37 | 1 / 0 |
-| [LEASH](https://montramarkets.xyz/token/0x0d442948a8748f0296af853c85ec054d875c010f) `0x0d44…010f` | 25 d | 20:34 SELL | $168K | $544K | $195K | 10 of 19 | 0 / 2 |
-| EVERMOR `0x7f4f…e0d4` | 42 d | 22:35 BUY | $85.4K | $586K | $83.6K | 1 of 18 | 1 / 0 |
-| [TOKOS](https://montramarkets.xyz/token/0xe2b8bcb648a842127efe2a5a773b2628c11f0a2b) `0xe2b8…0a2b` | 23 d | 22:50 BUY | $49.8K | $728K | $42.8K | 8 of 21 | 2 / 0 |
-| [VANTA](https://montramarkets.xyz/token/0xe761f85b95189dc0662db9f2a7f26bfccda3cef7) `0xe761…cef7` | 3 d | 20:33 SELL | $26.7K | $29.2K | $15.2K | 0 of 1 | 0 / 1 |
+| [EQTR](https://montramarkets.xyz/token/0xbf9bbdcca34ff3edf640ced2d78cc1b02b2382a9) `0xbf9b…82a9` | 2 d | 00:16 SELL | $1.3M | $2.2M | $1.2M | 14 of 16 | 0 / 2 |
+| [LiquidV](https://montramarkets.xyz/token/0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d) `0xd126…7f2d` | 40 d | 23:12 BUY | $1.1M | $3.9M | $1.2M | 23 of 37 | 2 / 0 |
+| HI `0xc75f…8d69` | 39 d | 01:29 SELL | $949K | $1.9M | $954K | 14 of 19 | 0 / 3 |
+| [HERMES](https://montramarkets.xyz/token/0x1de6dc5e51967671bbc85244a5ce29aef141b7d9) `0x1de6…b7d9` | 13 d | 02:22 BUY | $482K | $710K | $536K | 9 of 13 | 1 / 0 |
+| [HILL](https://montramarkets.xyz/token/0x0120bf9edee832d37b739905ec3f161389348db1) `0x0120…8db1` | 4 d | 23:21 SELL | $56.0K | $83.7K | $60.8K | 2 of 3 | 0 / 1 |
+| HOUDINI `0x993b…04a7` | 7 d | 00:44 BUY | $71.7K | $122K | $57.3K | 5 of 5 | 1 / 0 |
+| [HYPEC](https://montramarkets.xyz/token/0x50f91891ac513793c38c36d928f0d47845d151c2) `0x50f9…51c2` | 18 h | 00:54 BUY | $52.3K | $53.4K | $51.0K | 0 of 1 | 1 / 1 |
+| COUR `0x1e31…b4d5` | 4 h · new | 23:20 BUY | $6.0K | $6.9K | $5.2K (1 h old) | 0 of 4 | 3 / 3 |
 
 Times are UTC+7. **Market cap at the card** comes from the card's own fill (else the nearest snapshot within 20 min). **ATH** is the highest market cap that held for three snapshots in a row (about 30 min; bad prints cannot make it), and never below now. **Now** is the latest snapshot at the end of the window. **Wallets still holding** counts tracked wallets with a balance, out of the tracked wallets that ever bought or held the token. **Cards** counts BUY / SELL cards in the window; other card types are in brackets.
-<!-- window-end 2026-12-19/2300 -->
+<!-- window-end 2026-12-20/0300 -->
